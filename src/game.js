@@ -1,0 +1,125 @@
+import { shuffle, clone } from './util.js';
+
+export const MAX_PLAYERS_LIMIT = 10;
+
+export function defaultConfig() {
+  return {
+    rounds: [
+      { name: 'Раунд 1', start: 100, step: 100, count: 5, topics: [] },
+      { name: 'Раунд 2', start: 200, step: 200, count: 5, topics: [] },
+      { name: 'Раунд 3', start: 300, step: 300, count: 5, topics: [] },
+    ],
+    final: { topics: [] },
+    maxPlayers: 10,
+    autoOpen: false,
+  };
+}
+
+export function roundValues(r) {
+  const count = Math.max(1, Math.min(15, Number(r.count) || 1));
+  const start = Number(r.start) || 100;
+  const step = Number(r.step) || 0;
+  const out = [];
+  for (let i = 0; i < count; i++) out.push(start + step * i);
+  return out;
+}
+
+// Рандомайзер: в каждой строке — вопросы только своей темы, без повторов.
+// Если одна тема стоит в нескольких раундах, вопросы в них тоже не повторяются.
+export function buildBoard(config, packs) {
+  const byId = {};
+  packs.forEach((p) => { byId[p.id] = p; });
+  const used = {};
+  const errors = [];
+  const take = (pack, n) => {
+    const u = used[pack.id] || (used[pack.id] = {});
+    const pool = shuffle((pack.questions || []).filter((q) => !u[q.id]));
+    const picked = pool.slice(0, n);
+    picked.forEach((q) => { u[q.id] = true; });
+    return { picked: picked, available: pool.length };
+  };
+
+  const rounds = config.rounds.map((r, ri) => {
+    const values = roundValues(r);
+    if (!r.topics.length) errors.push('В «' + (r.name || 'Раунд ' + (ri + 1)) + '» не выбрано ни одной темы');
+    const topics = r.topics.map((pid) => {
+      const pack = byId[pid];
+      if (!pack) { errors.push('Тема не найдена (возможно, удалена)'); return null; }
+      const res = take(pack, values.length);
+      if (res.available < values.length) {
+        errors.push('«' + pack.title + '» (' + (r.name || 'раунд ' + (ri + 1)) + '): нужно ' + values.length + ' вопросов, а свободных ' + res.available);
+      }
+      return {
+        packId: pid,
+        title: pack.title,
+        cells: values.map((v, i) => ({ value: v, q: res.picked[i] ? clone(res.picked[i]) : null })),
+      };
+    }).filter(Boolean);
+    return { name: r.name || 'Раунд ' + (ri + 1), values: values, topics: topics };
+  });
+
+  const final = (config.final.topics || []).map((pid) => {
+    const pack = byId[pid];
+    if (!pack) return null;
+    const res = take(pack, 1);
+    if (!res.picked.length) errors.push('Для финальной темы «' + pack.title + '» не осталось свободных вопросов');
+    return { packId: pid, title: pack.title, q: res.picked[0] ? clone(res.picked[0]) : null };
+  }).filter(Boolean);
+
+  return { board: { rounds: rounds, final: final }, errors: errors };
+}
+
+export function initialState(board, config) {
+  return {
+    v: 1,
+    phase: 'lobby', // lobby | board | question | answer | final | end
+    round: 0,
+    maxPlayers: Math.min(MAX_PLAYERS_LIMIT, Number(config.maxPlayers) || MAX_PLAYERS_LIMIT),
+    autoOpen: !!config.autoOpen,
+    rounds: board.rounds.map((r) => ({
+      name: r.name,
+      values: r.values,
+      topics: r.topics.map((t) => ({ title: t.title, played: t.cells.map((c) => !c.q) })),
+    })),
+    finalTopics: board.final.map((t) => t.title),
+    current: null,
+    buzzer: { open: false, round: 0, locked: [] },
+    chooser: null,
+    flash: null,
+    sfx: null,
+    mediaCmd: null,
+    intro: null,
+    final: null,
+    showQr: false,
+  };
+}
+
+export function roundDone(state, ri) {
+  const r = state.rounds[ri];
+  if (!r) return true;
+  return r.topics.every((t) => t.played.every(Boolean));
+}
+
+export function cellsLeft(state, ri) {
+  const r = state.rounds[ri];
+  if (!r) return 0;
+  let n = 0;
+  r.topics.forEach((t) => t.played.forEach((p) => { if (!p) n++; }));
+  return n;
+}
+
+export function currentBuzz(room) {
+  if (!room || !room.buzz || !room.state || !room.state.buzzer) return null;
+  return String(room.buzz.round) === String(room.state.buzzer.round) ? room.buzz : null;
+}
+
+export function banTurn(state, bans) {
+  const f = state.final;
+  if (!f || !f.order || !f.order.length) return null;
+  return f.order[(bans || []).length % f.order.length];
+}
+
+export function playerName(players, id) {
+  const p = (players || []).find((x) => x.id === id);
+  return p ? p.name : '—';
+}
