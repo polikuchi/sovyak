@@ -147,6 +147,23 @@ export function createDemoBackend() {
       return room.buzz;
     },
 
+    async diceRoll(code, playerId) {
+      const db = load();
+      const room = db.rooms[code];
+      if (!room) fail('Комната не найдена');
+      const who = playerId && room.admin_id === uid ? playerId : uid;
+      const d = room.state.dice;
+      if (!d || !d.open) fail('Сейчас кубик не бросают');
+      if ((d.active || []).indexOf(who) < 0) fail('Сейчас бросают другие игроки');
+      let r = room.rolls;
+      if (!r || r.id !== d.id || r.round !== d.round) r = { id: d.id, round: d.round, values: {} };
+      if (r.values[who] != null) return r.values[who];
+      const v = 1 + Math.floor(Math.random() * 6);
+      r.values[who] = v;
+      room.rolls = r;
+      save(db);
+      return v;
+    },
     async finalBet(code, bet) {
       const db = load();
       const room = db.rooms[code];

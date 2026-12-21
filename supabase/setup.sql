@@ -63,6 +63,8 @@ create table if not exists public.rooms (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+-- Броски кубика (пишет функция dice_roll). Добавляется и в уже созданную базу.
+alter table public.rooms add column if not exists rolls jsonb;
 alter table public.rooms enable row level security;
 drop policy if exists rooms_read on public.rooms;
 create policy rooms_read on public.rooms for select to anon, authenticated using (true);
@@ -266,6 +268,43 @@ grant execute on function public.buzz(text) to authenticated;
 grant execute on function public.final_bet(text, integer) to authenticated;
 grant execute on function public.final_answer(text, text) to authenticated;
 grant execute on function public.final_ban(text, integer) to authenticated;
+
+-- ---------- Кубик D6 ----------
+-- Число выбрасывает сервер, поэтому подкрутить результат нельзя.
+-- Ведущий может кинуть за игрока (p_player), игрок — только за себя.
+create or replace function public.dice_roll(p_code text, p_player uuid default null)
+returns integer language plpgsql security definer set search_path = public as $$
+declare
+  v_uid uuid := auth.uid();
+  v_room public.rooms;
+  v_d jsonb;
+  v_r jsonb;
+  v_val integer;
+begin
+  if p_player is not null and public.is_admin() then v_uid := p_player; end if;
+  select * into v_room from public.rooms where code = upper(p_code) for update;
+  if not found then raise exception 'Комната не найдена'; end if;
+  v_d := v_room.state -> 'dice';
+  if v_d is null or coalesce((v_d ->> 'open')::boolean, false) = false then
+    raise exception 'Сейчас кубик не бросают';
+  end if;
+  if not coalesce(v_d -> 'active', '[]'::jsonb) ? v_uid::text then
+    raise exception 'Сейчас бросают другие игроки';
+  end if;
+  v_r := v_room.rolls;
+  if v_r is null or (v_r ->> 'id') is distinct from (v_d ->> 'id') or (v_r ->> 'round') is distinct from (v_d ->> 'round') then
+    v_r := jsonb_build_object('id', v_d -> 'id', 'round', v_d -> 'round', 'values', '{}'::jsonb);
+  end if;
+  if (v_r -> 'values') ? v_uid::text then
+    return (v_r #>> array['values', v_uid::text])::integer;
+  end if;
+  v_val := 1 + floor(random() * 6)::integer;
+  v_r := jsonb_set(v_r, array['values', v_uid::text], to_jsonb(v_val));
+  update public.rooms set rolls = v_r where code = v_room.code;
+  return v_val;
+end;
+$$;
+grant execute on function public.dice_roll(text, uuid) to authenticated;
 grant execute on function public.claim_admin() to authenticated;
 grant execute on function public.is_admin() to authenticated;
 

@@ -5,8 +5,9 @@ import {
 import { MEDIA_TYPES, hasMedia, previewHtml, mediaLabel, parseYouTube } from './media.js';
 import {
   defaultConfig, roundValues, buildBoard, initialState, roundDone, cellsLeft, currentBuzz, banTurn,
-  playerName, MAX_PLAYERS_LIMIT,
+  playerName, MAX_PLAYERS_LIMIT, placementLabels, diceValues, diceOutcome,
 } from './game.js';
+import Sortable from 'sortablejs';
 
 const CONFIG_KEY = 'sovyak-game-config';
 let tsCounter = 0;
@@ -144,11 +145,12 @@ AdminApp.prototype.attachRoom = async function (code) {
       const incomingRev = (r.state && r.state.rev) || 0;
       if (self.room && incomingRev < self.rev) {
         // Пришло устаревшее состояние — берём только кнопку и баны.
-        self.room = Object.assign({}, self.room, { buzz: r.buzz, bans: r.bans });
+        self.room = Object.assign({}, self.room, { buzz: r.buzz, bans: r.bans, rolls: r.rolls });
       } else {
         self.room = r;
         self.rev = incomingRev;
       }
+      self.processDice();
       if (self.tab === 'game') self.render();
     },
     onPlayers: (p) => { self.players = p || []; if (self.tab === 'game') self.render(); },
@@ -213,6 +215,7 @@ AdminApp.prototype.gameHtml = function () {
     '<button class="btn btn-ghost btn-sm" data-act="copy" data-text="' + esc(inviteUrl(this.code)) + '">📱 Ссылка игрокам</button>' +
     '<button class="btn btn-ghost btn-sm" data-act="qr">QR</button>' +
     '<button class="btn btn-sm ' + (s.showQr ? 'btn-gold' : 'btn-ghost') + '" data-act="toggleQr">QR на ТВ: ' + (s.showQr ? 'вкл' : 'выкл') + '</button>' +
+    '<button class="btn btn-sm btn-ghost" data-act="diceStart">🎲 Кубик</button>' +
     '<button class="btn btn-sm btn-red-ghost" data-act="endRoom">Удалить игру</button>' +
     '</div></div>';
   html += '<div class="a-cols"><div class="card control">' + this.controlHtml(s) + '</div>' +
@@ -241,6 +244,86 @@ AdminApp.prototype.playersHtml = function (s) {
 };
 
 AdminApp.prototype.controlHtml = function (s) {
+  if (s.dice) return this.diceControlHtml(s) + '<hr class="sep">' + this.phaseControlHtml(s);
+  return this.phaseControlHtml(s);
+};
+
+AdminApp.prototype.diceControlHtml = function (s) {
+  const d = s.dice;
+  const vals = diceValues(this.room);
+  const name = (id) => esc(playerName(this.players, id));
+  let html = '<div class="dice-ctrl"><div class="row between"><h3>🎲 Кубик' + (d.round > 1 ? ' · переброс №' + (d.round - 1) : '') + '</h3>' +
+    '<button class="btn btn-ghost btn-sm" data-act="diceClose">Закрыть</button></div>';
+  if (d.winner) html += '<div class="notice">Победил: <b>' + name(d.winner) + '</b> (' + vals[d.winner] + ')</div>';
+  else if (d.tie && d.tie.length) html += '<div class="notice">Ничья у: ' + d.tie.map(name).join(', ') + '. Сейчас перебросят…</div>';
+  html += '<div class="flist">';
+  (d.active || []).forEach((id) => {
+    const v = vals[id];
+    html += '<div class="frow"><span>' + name(id) + '</span>' +
+      (v != null ? '<b class="dice-val">' + v + '</b>'
+        : (d.open ? '<button class="btn btn-sm btn-ghost" data-act="diceRollFor" data-id="' + id + '">кинуть за него</button>' : '<span class="muted">—</span>')) + '</div>';
+  });
+  html += '</div><div class="row gap wrap mt">';
+  if (d.tie && d.tie.length) html += '<button class="btn btn-gold btn-sm" data-act="diceRetie">Перебросить ничью сейчас</button>';
+  if (d.winner) html += '<button class="btn btn-gold btn-sm" data-act="diceChooser">Сделать выбирающим</button>';
+  html += '<button class="btn btn-ghost btn-sm" data-act="diceAgain">Бросить заново</button></div></div>';
+  return html;
+};
+
+AdminApp.prototype.diceStart = function () {
+  const self = this;
+  if (!this.players.length) return toast('Нет игроков', 'error');
+  const m = openModal('<h3>🎲 Кто бросает кубик?</h3><p class="muted small">У кого выпадет больше — тот победил. При ничьей лидеры перебрасывают.</p>' +
+    '<div class="col gap mt">' + this.players.map((p) => '<label class="frow"><span>' + esc(p.name) + '</span><input type="checkbox" class="dice-pick" value="' + p.id + '" checked></label>').join('') + '</div>' +
+    '<div class="row gap mt"><button class="btn btn-ghost grow" data-close>Отмена</button><button class="btn btn-gold grow" id="dice-go">Бросаем!</button></div>');
+  $('#dice-go', m.el).onclick = () => {
+    const ids = $all('.dice-pick', m.el).filter((c) => c.checked).map((c) => c.value);
+    if (!ids.length) return toast('Выберите хотя бы одного игрока', 'error');
+    m.close();
+    self.startDice(ids);
+  };
+};
+
+AdminApp.prototype.startDice = function (ids) {
+  this._diceKey = null;
+  return this.mutate((st) => {
+    st.dice = { id: genId('d'), open: true, round: 1, active: ids, all: ids, winner: null, tie: null, ts: ts() };
+  });
+};
+
+// Ведущий — «судья»: когда все бросили, определяет победителя или запускает переброс.
+AdminApp.prototype.processDice = function () {
+  const s = this.room && this.room.state;
+  const d = s && s.dice;
+  if (!d || !d.open) return;
+  const out = diceOutcome(this.room);
+  if (!out.done) return;
+  const key = d.id + ':' + d.round;
+  if (this._diceKey === key) return;
+  this._diceKey = key;
+  const self = this;
+  if (out.leaders.length === 1) {
+    this.mutate((st) => { st.dice.open = false; st.dice.winner = out.leaders[0]; st.dice.tie = null; });
+  } else {
+    this.mutate((st) => { st.dice.open = false; st.dice.tie = out.leaders; });
+    clearTimeout(this._tieT);
+    this._tieT = setTimeout(() => self.retie(key), 2600);
+  }
+};
+
+AdminApp.prototype.retie = function (key) {
+  const d = this.room && this.room.state.dice;
+  if (!d || !d.tie || !d.tie.length || (key && d.id + ':' + d.round !== key)) return;
+  clearTimeout(this._tieT);
+  return this.mutate((st) => {
+    st.dice.active = st.dice.tie;
+    st.dice.tie = null;
+    st.dice.round += 1;
+    st.dice.open = true;
+  });
+};
+
+AdminApp.prototype.phaseControlHtml = function (s) {
   if (s.phase === 'lobby') {
     return '<h3>Лобби</h3><p class="muted">На ТВ показан QR-код. Когда все подключатся — начинайте.</p>' +
       '<button class="btn btn-gold btn-xl" data-act="startGame">▶ Начать игру</button>';
@@ -469,6 +552,18 @@ AdminApp.prototype.onClick = async function (e) {
     case 'toBoard': return this.mutate((st) => { st.phase = 'board'; st.current = null; st.buzzer.open = false; });
     case 'media': return this.mutate((st) => { st.mediaCmd = { action: d('a'), ts: ts() }; });
     case 'step': return;
+    // ----- кубик -----
+    case 'diceStart': return this.diceStart();
+    case 'diceClose': clearTimeout(this._tieT); return this.mutate((st) => { st.dice = null; });
+    case 'diceAgain': return this.startDice((s.dice && s.dice.all) || this.players.map((p) => p.id));
+    case 'diceRetie': return this.retie(null);
+    case 'diceChooser': return this.mutate((st) => { st.chooser = st.dice.winner; st.dice = null; });
+    case 'diceRollFor': return this.api.diceRoll(this.code, d('id')).catch((er) => toast(errMsg(er), 'error'));
+    // ----- порядок вопросов -----
+    case 'qUp': case 'qDown': {
+      const i = Number(d('i'));
+      return this.moveQuestion(i, act === 'qUp' ? i - 1 : i + 1);
+    }
     // ----- финал -----
     case 'startFinal': return this.startFinal();
     case 'acceptBets': return this.mutate((st) => { st.final.stage = 'betsReveal'; st.final.revealed = []; st.final.revealCur = null; });
@@ -684,7 +779,7 @@ AdminApp.prototype.packsHtml = function () {
     '<button class="btn btn-ghost btn-sm" data-act="exportAll">⬇ Экспорт всех</button>' +
     '<label class="btn btn-ghost btn-sm">⬆ Импорт<input type="file" accept=".json,application/json" id="import-file" hidden></label>' +
     '</div></div>' +
-    '<p class="muted small">Одна тема — одна строка на табло. Добавьте в тему вопросов с запасом: при сборке игры они раскладываются по ячейкам случайно и без повторов.</p>';
+    '<p class="muted small">Одна тема — одна строка на табло. Добавьте в тему вопросов с запасом: при сборке игры они встают в ячейки по порядку: верхний — на самую дешёвую.</p>';
   if (!this.packs.length) return html + '<div class="card center-card"><p>Тем пока нет. Создайте первую!</p></div>';
   html += '<div class="pack-grid">';
   this.packs.forEach((p) => {
@@ -712,19 +807,51 @@ AdminApp.prototype.packEditorHtml = function () {
     '<div class="row between wrap gap mt"><h3>Вопросы (' + (p.questions || []).length + ')</h3><div class="row gap wrap">' +
     '<button class="btn btn-gold" data-act="newQ">+ Добавить вопрос</button>' +
     '<button class="btn btn-ghost btn-sm" data-act="exportPack">⬇ Экспорт</button>' +
-    '<button class="btn btn-red-ghost btn-sm" data-act="deletePack">Удалить тему</button></div></div><div class="qlist">';
+    '<button class="btn btn-red-ghost btn-sm" data-act="deletePack">Удалить тему</button></div></div>';
+  const labels = placementLabels(this.config, p);
+  const used = labels.some(Boolean);
+  html += '<p class="muted small">Порядок важен: сверху — самые лёгкие (дешёвые) вопросы, ниже — дороже. Перетаскивайте за ⠿ или двигайте стрелками. ' +
+    (this.config.shuffle ? 'Сейчас в «Новой игре» включено перемешивание — порядок не учитывается.'
+      : used ? 'Справа видно, куда вопрос попадёт по настройкам «Новой игры».' : 'Тема пока не выбрана ни в одном раунде «Новой игры».') + '</p><div class="qlist" id="qlist">';
   (p.questions || []).forEach((q, i) => {
-    html += '<div class="card qrow" data-act="editQ" data-i="' + i + '"><div class="qnum">' + (i + 1) + '</div><div class="qbody">' +
+    html += '<div class="card qrow" data-i="' + i + '"><div class="qhandle" title="Перетащите">⠿</div><div class="qnum">' + (i + 1) + '</div>' +
+      '<div class="qbody" data-act="editQ" data-i="' + i + '">' +
       '<div class="qtext">' + (q.text ? esc(q.text) : '<i class="muted">без текста</i>') + '</div>' +
       '<div class="qmeta">' + (hasMedia(q.media) ? '<span class="tag">' + esc(mediaLabel(q.media)) + '</span>' : '') +
       '<span class="qans">→ ' + esc(q.answer || '—') + '</span>' +
-      (hasMedia(q.answerMedia) ? '<span class="tag">ответ: ' + esc(mediaLabel(q.answerMedia)) + '</span>' : '') + '</div></div></div>';
+      (hasMedia(q.answerMedia) ? '<span class="tag">ответ: ' + esc(mediaLabel(q.answerMedia)) + '</span>' : '') + '</div></div>' +
+      '<div class="qside">' + (labels[i] ? '<span class="tag place">' + esc(labels[i]) + '</span>' : (used ? '<span class="tag spare">запас</span>' : '')) +
+      '<div class="qmove"><button class="btn btn-ghost btn-sm" data-act="qUp" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
+      '<button class="btn btn-ghost btn-sm" data-act="qDown" data-i="' + i + '"' + (i === p.questions.length - 1 ? ' disabled' : '') + '>↓</button></div></div></div>';
   });
   if (!(p.questions || []).length) html += '<p class="muted">Вопросов пока нет.</p>';
   return html + '</div>';
 };
 
-AdminApp.prototype.bindPackEditor = function () { /* обработчики через делегирование */ };
+AdminApp.prototype.bindPackEditor = function () {
+  const list = $('#qlist');
+  if (!list || list.children.length < 2) return;
+  const self = this;
+  Sortable.create(list, {
+    handle: '.qhandle',
+    animation: 150,
+    ghostClass: 'qrow-ghost',
+    onEnd: (evt) => { if (evt.oldIndex !== evt.newIndex) self.moveQuestion(evt.oldIndex, evt.newIndex); },
+  });
+};
+
+AdminApp.prototype.moveQuestion = function (from, to) {
+  const pack = this.packs.find((x) => x.id === this.editingPackId);
+  if (!pack || to < 0 || to >= pack.questions.length || from === to) return;
+  const next = clone(pack);
+  const q = next.questions.splice(from, 1)[0];
+  next.questions.splice(to, 0, q);
+  // Сразу показываем новый порядок, сохраняем в фоне.
+  const i = this.packs.indexOf(pack);
+  this.packs[i] = next;
+  this.render();
+  return this.persistPack(next);
+};
 
 AdminApp.prototype.onPackClick = async function (act, el, d) {
   const self = this;
@@ -976,7 +1103,7 @@ AdminApp.prototype.newGameHtml = function () {
   if (!packs.length) {
     return '<div class="card center-card"><h2>Сначала создайте темы</h2><p class="muted">Игра собирается из тем с вопросами.</p><button class="btn btn-gold" data-act="tab" data-tab="packs">📚 К темам</button></div>';
   }
-  let html = '<h2>Новая игра</h2><p class="muted small">Выберите темы для каждого раунда. Вопросы разложатся по ячейкам случайно, без повторов.</p>';
+  let html = '<h2>Новая игра</h2><p class="muted small">Выберите темы для каждого раунда. Вопросы встанут в ячейки в том порядке, в каком стоят в теме (верхний — на самую дешёвую). Если тема есть в нескольких раундах, следующий раунд возьмёт следующие вопросы.</p>';
   cfg.rounds.forEach((r, ri) => {
     const vals = roundValues(r);
     html += '<div class="card round-cfg" data-ri="' + ri + '">' +
@@ -994,7 +1121,8 @@ AdminApp.prototype.newGameHtml = function () {
     this.packPickerHtml(cfg.final.topics, 1, 'final') + '</div>';
   html += '<div class="card mt"><h3>Настройки</h3>' +
     '<label class="small">Максимум игроков <input class="input input-sm" id="cfg-max" type="number" min="1" max="' + MAX_PLAYERS_LIMIT + '" value="' + cfg.maxPlayers + '"></label>' +
-    '<label class="row gap small mt"><input type="checkbox" id="cfg-auto"' + (cfg.autoOpen ? ' checked' : '') + '> Открывать кнопки сразу вместе с вопросом (иначе — отдельной кнопкой, когда дочитаете)</label></div>';
+    '<label class="row gap small mt"><input type="checkbox" id="cfg-auto"' + (cfg.autoOpen ? ' checked' : '') + '> Открывать кнопки сразу вместе с вопросом (иначе — отдельной кнопкой, когда дочитаете)</label>' +
+    '<label class="row gap small mt"><input type="checkbox" id="cfg-shuffle"' + (cfg.shuffle ? ' checked' : '') + '> Перемешивать вопросы случайно (иначе — по порядку в теме)</label></div>';
   if (this.code) html += '<p class="notice mt">Сейчас есть активная игра <b>' + esc(this.code) + '</b>. Новая игра её заменит.</p>';
   html += '<button class="btn btn-gold btn-xl mt" id="create-game">🎲 Собрать игру</button>';
   return html;
@@ -1046,6 +1174,7 @@ AdminApp.prototype.bindNewGame = function () {
   };
   $('#cfg-max').addEventListener('change', (e) => { cfg.maxPlayers = Math.max(1, Math.min(MAX_PLAYERS_LIMIT, Number(e.target.value) || 10)); self.saveConfig(); });
   $('#cfg-auto').addEventListener('change', (e) => { cfg.autoOpen = e.target.checked; self.saveConfig(); });
+  $('#cfg-shuffle').addEventListener('change', (e) => { cfg.shuffle = e.target.checked; self.saveConfig(); });
   $('#create-game').onclick = () => self.createGame();
   function toggle(arr, id) { const i = arr.indexOf(id); if (i >= 0) arr.splice(i, 1); else arr.push(id); }
 };

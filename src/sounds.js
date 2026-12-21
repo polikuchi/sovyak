@@ -86,6 +86,10 @@ export function playSound(type) {
         [523.25, 523.25, 523.25, 659.25, 783.99, 659.25, 783.99, 1046.5].forEach((f, i) =>
           tone(c, { f: f, d: i === 7 ? 1.2 : 0.22, v: 0.2, delay: i * 0.16, type: 'triangle' }));
         break;
+      case 'dice':
+        for (let i = 0; i < 6; i++) tone(c, { type: 'square', f: 180 + Math.random() * 400, d: 0.04, v: 0.12, delay: i * 0.055 });
+        tone(c, { type: 'triangle', f: 520, d: 0.2, v: 0.18, delay: 0.36 });
+        break;
       case 'tick':
         tone(c, { type: 'square', f: 1000, d: 0.05, v: 0.08 });
         break;

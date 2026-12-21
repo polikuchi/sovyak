@@ -117,6 +117,11 @@ export function createSupabaseBackend(cfg) {
     async buzz(code) {
       return check(await sb.rpc('buzz', { p_code: code }));
     },
+    async diceRoll(code, playerId) {
+      const args = { p_code: code };
+      if (playerId) args.p_player = playerId;
+      return check(await sb.rpc('dice_roll', args));
+    },
 
     // ---------- Финал ----------
     async finalBet(code, bet) { check(await sb.rpc('final_bet', { p_code: code, p_bet: bet })); },

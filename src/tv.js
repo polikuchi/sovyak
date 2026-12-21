@@ -1,7 +1,8 @@
 import { $, esc, nl2br, fmtScore, qrSvg, inviteUrl, setUrlParams, toast, errMsg } from './util.js';
 import { playSound, unlockAudio } from './sounds.js';
 import { StageMedia, hasMedia } from './media.js';
-import { currentBuzz, banTurn, playerName } from './game.js';
+import { currentBuzz, banTurn, playerName, diceValues } from './game.js';
+import { dieHtml, pipsHtml } from './dice.js';
 
 // Экран для телевизора.
 export function startTV(api, root, code) {
@@ -78,6 +79,7 @@ function TVScreen(api, root, code) {
     '<div class="tv-stage" id="tv-stage"></div>' +
     '<div class="tv-buzz" id="tv-buzz"></div>' +
     '<div class="tv-qr-corner" id="tv-qr"></div>' +
+    '<div class="tv-dice" id="tv-dice"><div class="dice-title" id="dice-title"></div><div class="dice-row" id="dice-row"></div></div>' +
     '<div class="tv-flash" id="tv-flash"></div>' +
     '<div class="tv-intro" id="tv-intro"></div>' +
     '<div class="tv-offline" id="tv-offline">Нет связи с сервером…</div>' +
@@ -85,6 +87,7 @@ function TVScreen(api, root, code) {
   this.el = {
     top: $('#tv-top'), stage: $('#tv-stage'), buzz: $('#tv-buzz'), qr: $('#tv-qr'),
     flash: $('#tv-flash'), intro: $('#tv-intro'), offline: $('#tv-offline'),
+    dice: $('#tv-dice'), diceTitle: $('#dice-title'), diceRow: $('#dice-row'),
   };
   const self = this;
   document.addEventListener('keydown', (e) => {
@@ -235,6 +238,7 @@ TVScreen.prototype.render = function () {
   this.renderTop();
   this.renderBuzz();
   this.renderQrCorner();
+  this.renderDice();
 
   const v = this.view(s);
   if (v.key !== this.stageKey) {
@@ -448,4 +452,75 @@ TVScreen.prototype.endHtml = function () {
   }
   html += '<div class="confetti">' + new Array(40).join('<i></i>') + '</div></div>';
   return html;
+};
+
+// ---------- Кубик D6 ----------
+TVScreen.prototype.renderDice = function () {
+  const s = this.room.state || {};
+  const d = s.dice;
+  const box = this.el.dice;
+  if (!d) {
+    box.className = 'tv-dice';
+    this.el.diceRow.innerHTML = '';
+    this._dice = null;
+    return;
+  }
+  const vals = diceValues(this.room);
+  const name = (id) => playerName(this.players, id);
+  if (!this._dice || this._dice.id !== d.id) {
+    this._dice = { id: d.id, round: null, shown: {} };
+    this.el.diceRow.innerHTML = '';
+    playSound('open');
+  }
+  box.className = 'tv-dice show';
+  let title;
+  if (d.winner) title = '🏆 ' + esc(name(d.winner)) + '<small>выбросил больше всех</small>';
+  else if (d.tie && d.tie.length) title = 'Ничья!<small>перебрасывают: ' + d.tie.map((id) => esc(name(id))).join(', ') + '</small>';
+  else title = '🎲 Бросаем кубик!' + (d.round > 1 ? '<small>переброс №' + (d.round - 1) + '</small>' : '<small>жмите кнопку на телефоне</small>');
+  if (this.el.diceTitle.innerHTML !== title) this.el.diceTitle.innerHTML = title;
+
+  const row = this.el.diceRow;
+  if (this._dice.round !== d.round) {
+    this._dice.round = d.round;
+    this._dice.shown = {};
+    // Новый круг: выбывшие кубики исчезают, у оставшихся сбрасывается значение.
+    Array.prototype.slice.call(row.children).forEach((el) => {
+      const id = el.getAttribute('data-id');
+      if ((d.active || []).indexOf(id) < 0) {
+        el.classList.add('gone');
+        setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, 600);
+      } else {
+        el.querySelector('.die-slot').innerHTML = dieHtml(null);
+        el.classList.remove('lead', 'out', 'win');
+      }
+    });
+  }
+  const existing = {};
+  Array.prototype.forEach.call(row.children, (el) => { existing[el.getAttribute('data-id')] = el; });
+  const self = this;
+  (d.active || []).forEach((id) => {
+    let el = existing[id];
+    if (!el || el.classList.contains('gone')) {
+      el = document.createElement('div');
+      el.className = 'dice-player';
+      el.setAttribute('data-id', id);
+      el.innerHTML = '<div class="die-slot">' + dieHtml(null) + '</div><div class="dice-name"></div>';
+      row.appendChild(el);
+    }
+    el.querySelector('.dice-name').textContent = name(id);
+    const v = vals[id];
+    if (v != null && self._dice.shown[id] !== v) {
+      self._dice.shown[id] = v;
+      el.querySelector('.die-slot').innerHTML = dieHtml(v, 'land');
+      playSound('dice');
+    }
+    const tie = d.tie || [];
+    el.classList.toggle('win', d.winner === id);
+    el.classList.toggle('lead', tie.indexOf(id) >= 0);
+    el.classList.toggle('out', !!((d.winner && d.winner !== id) || (tie.length && tie.indexOf(id) < 0)));
+  });
+  if (d.winner && this._dice.winSound !== d.winner + d.round) {
+    this._dice.winSound = d.winner + d.round;
+    setTimeout(() => playSound('correct'), 500);
+  }
 };

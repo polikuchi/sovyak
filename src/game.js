@@ -12,6 +12,7 @@ export function defaultConfig() {
     final: { topics: [] },
     maxPlayers: 10,
     autoOpen: false,
+    shuffle: false,
   };
 }
 
@@ -24,8 +25,10 @@ export function roundValues(r) {
   return out;
 }
 
-// Рандомайзер: в каждой строке — вопросы только своей темы, без повторов.
-// Если одна тема стоит в нескольких раундах, вопросы в них тоже не повторяются.
+// Раскладка: в каждой строке — вопросы только своей темы, без повторов.
+// По умолчанию вопросы идут в том порядке, в каком стоят в теме:
+// первый свободный — на самую дешёвую ячейку. Если одна тема стоит в нескольких
+// раундах, следующий раунд берёт следующие вопросы. config.shuffle = true — случайно.
 export function buildBoard(config, packs) {
   const byId = {};
   packs.forEach((p) => { byId[p.id] = p; });
@@ -33,7 +36,8 @@ export function buildBoard(config, packs) {
   const errors = [];
   const take = (pack, n) => {
     const u = used[pack.id] || (used[pack.id] = {});
-    const pool = shuffle((pack.questions || []).filter((q) => !u[q.id]));
+    const free = (pack.questions || []).filter((q) => !u[q.id]);
+    const pool = config.shuffle ? shuffle(free) : free;
     const picked = pool.slice(0, n);
     picked.forEach((q) => { u[q.id] = true; });
     return { picked: picked, available: pool.length };
@@ -122,4 +126,43 @@ export function banTurn(state, bans) {
 export function playerName(players, id) {
   const p = (players || []).find((x) => x.id === id);
   return p ? p.name : '—';
+}
+
+// Куда попадёт каждый вопрос темы при текущих настройках игры (для подсказок в редакторе).
+// Возвращает массив подписей по индексам вопросов: 'Раунд 1 · 300', 'Финал' или ''.
+export function placementLabels(config, pack) {
+  const labels = (pack.questions || []).map(() => '');
+  if (!config || config.shuffle) return labels;
+  let next = 0;
+  (config.rounds || []).forEach((r, ri) => {
+    if ((r.topics || []).indexOf(pack.id) < 0) return;
+    roundValues(r).forEach((v) => {
+      if (next < labels.length) labels[next] = (r.name || 'Раунд ' + (ri + 1)) + ' · ' + v;
+      next++;
+    });
+  });
+  if (config.final && (config.final.topics || []).indexOf(pack.id) >= 0 && next < labels.length) labels[next] = 'Финал';
+  return labels;
+}
+
+// ---------- Кубик ----------
+// state.dice = { id, open, round, active: [ids], winner, tie, ts }
+// room.rolls = { id, round, values: { playerId: 1..6 } } — пишет сервер.
+export function diceValues(room) {
+  const d = room && room.state && room.state.dice;
+  const r = room && room.rolls;
+  if (!d || !r || r.id !== d.id || String(r.round) !== String(d.round)) return {};
+  return r.values || {};
+}
+
+export function diceOutcome(room) {
+  const d = room.state.dice;
+  const vals = diceValues(room);
+  const active = d.active || [];
+  const done = active.length > 0 && active.every((id) => vals[id] != null);
+  if (!done) return { done: false };
+  let max = 0;
+  active.forEach((id) => { if (vals[id] > max) max = vals[id]; });
+  const leaders = active.filter((id) => vals[id] === max);
+  return { done: true, max: max, leaders: leaders };
 }

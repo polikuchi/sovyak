@@ -1,5 +1,6 @@
 import { $, $all, esc, nl2br, fmtScore, toast, errMsg, setUrlParams, confirmModal } from './util.js';
-import { currentBuzz, banTurn, playerName } from './game.js';
+import { currentBuzz, banTurn, playerName, diceValues } from './game.js';
+import { dieHtml } from './dice.js';
 
 const NAME_KEY = 'sovyak-player-name';
 
@@ -112,6 +113,7 @@ PlayerScreen.prototype.render = function () {
 
 PlayerScreen.prototype.view = function (s, me) {
   const name = (id) => playerName(this.players, id);
+  if (s.dice) return this.diceView(s);
   if (s.phase === 'lobby') return { key: 'lobby', html: '<div class="p-msg"><div class="p-big">Вы в игре! 🎉</div><p>Ждём, пока ведущий начнёт</p></div>' };
   if (s.phase === 'board') {
     return { key: 'board', html: '<div class="p-msg"><div class="p-big">Смотрите на экран</div>' +
@@ -272,4 +274,49 @@ PlayerScreen.prototype.finalView = function (s, me) {
     };
   }
   return { key: 'f-wait', html: '<div class="p-msg"><div class="p-big">Смотрите на экран</div>' + (mine.answer ? '<p>Ваш ответ: <b>' + esc(mine.answer) + '</b></p>' : '') + '</div>' };
+};
+
+PlayerScreen.prototype.diceView = function (s) {
+  const d = s.dice;
+  const self = this;
+  const name = (id) => playerName(this.players, id);
+  const vals = diceValues(this.room);
+  const mine = vals[this.me];
+  const inGame = (d.active || []).indexOf(this.me) >= 0;
+  let html = '<div class="p-dice">';
+  let key = 'dice-' + d.id + '-' + d.round + '-' + (mine != null ? mine : 'x') + '-' + inGame + '-' + (d.winner || '') + '-' + (d.tie ? d.tie.join(',') : '');
+  if (d.winner) {
+    html += '<div class="p-big">' + (d.winner === this.me ? '🏆 Вы выиграли!' : '🏆 ' + esc(name(d.winner))) + '</div>' +
+      (mine != null ? dieHtml(mine) : '');
+  } else if (!inGame) {
+    html += '<div class="p-big">🎲 Кубик</div><p>Бросают: ' + (d.active || []).map((id) => esc(name(id))).join(', ') + '</p><p class="muted">Смотрите на экран</p>';
+  } else if (mine != null) {
+    html += '<div class="p-big">Вам выпало</div>' + dieHtml(mine, 'land') +
+      '<p class="muted">' + (d.tie && d.tie.length ? (d.tie.indexOf(this.me) >= 0 ? 'Ничья — сейчас перебросите!' : 'Вы выбыли') : 'Ждём остальных…') + '</p>';
+  } else {
+    html += '<div class="p-big">' + (d.round > 1 ? 'Ничья! Перебрасывайте' : 'Ваш бросок') + '</div>' +
+      '<button class="dice-btn" id="dice-btn">' + dieHtml(null) + '<span>Кинуть кубик</span></button>';
+  }
+  html += '</div>';
+  return {
+    key: key, html: html,
+    bind: function (body) {
+      const btn = $('#dice-btn', body);
+      if (!btn) return;
+      btn.onclick = () => {
+        if (btn.disabled) return;
+        btn.disabled = true;
+        btn.classList.add('throwing');
+        if (navigator.vibrate) navigator.vibrate([20, 30, 20, 30, 60]);
+        self.api.diceRoll(self.code).then((v) => {
+          if (self.room) {
+            const r = { id: d.id, round: d.round, values: Object.assign({}, diceValues(self.room)) };
+            r.values[self.me] = v;
+            self.room = Object.assign({}, self.room, { rolls: r });
+            self.render();
+          }
+        }, (e) => { btn.disabled = false; btn.classList.remove('throwing'); toast(errMsg(e), 'error'); });
+      };
+    },
+  };
 };
