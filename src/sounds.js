@@ -90,6 +90,11 @@ export function playSound(type) {
         for (let i = 0; i < 6; i++) tone(c, { type: 'square', f: 180 + Math.random() * 400, d: 0.04, v: 0.12, delay: i * 0.055 });
         tone(c, { type: 'triangle', f: 520, d: 0.2, v: 0.18, delay: 0.36 });
         break;
+      case 'mod':
+        tone(c, { type: 'sawtooth', f: 110, f2: 880, d: 0.7, v: 0.12 });
+        [880, 740, 988, 1318].forEach((f, i) => tone(c, { type: 'square', f: f, d: 0.12, v: 0.1, delay: 0.7 + i * 0.1 }));
+        tone(c, { type: 'triangle', f: 1760, d: 0.6, v: 0.12, delay: 1.1 });
+        break;
       case 'tick':
         tone(c, { type: 'square', f: 1000, d: 0.05, v: 0.08 });
         break;

@@ -76,7 +76,7 @@ export function buildBoard(config, packs) {
 export function initialState(board, config) {
   return {
     v: 1,
-    phase: 'lobby', // lobby | board | question | answer | final | end
+    phase: 'lobby', // lobby | board | mod | question | answer | final | end
     round: 0,
     maxPlayers: Math.min(MAX_PLAYERS_LIMIT, Number(config.maxPlayers) || MAX_PLAYERS_LIMIT),
     autoOpen: !!config.autoOpen,
@@ -95,6 +95,8 @@ export function initialState(board, config) {
     intro: null,
     final: null,
     showQr: false,
+    mod: null, // активный модификатор (phase === 'mod')
+    effects: { hint: [], wrong: [] },
   };
 }
 
@@ -147,7 +149,8 @@ export function placementLabels(config, pack) {
 
 // ---------- Кубик ----------
 // state.dice = { id, open, round, active: [ids], winner, tie, ts }
-// room.rolls = { id, round, values: { playerId: 1..6 } } — пишет сервер.
+// room.rolls = { id, round, values: { playerId: 1..20 } } — пишет сервер.
+// Баттл: state.dice.battle = { amount, applied } — победитель забирает amount у проигравшего.
 export function diceValues(room) {
   const d = room && room.state && room.state.dice;
   const r = room && room.rolls;
@@ -165,4 +168,38 @@ export function diceOutcome(room) {
   active.forEach((id) => { if (vals[id] > max) max = vals[id]; });
   const leaders = active.filter((id) => vals[id] === max);
   return { done: true, max: max, leaders: leaders };
+}
+
+// ---------- Модификаторы ----------
+// Ведущий вешает модификатор на ячейку конкретной игры (хранится в секретах: board.mods,
+// игроки его не видят). Когда ячейку выбирают — на ТВ «МОДИФИКАТОР», ведущий применяет
+// эффект, а сама ячейка остаётся на табло: её можно выбрать ещё раз и ответить на вопрос.
+// «Вопрос с секретом» — исключение: он и есть розыгрыш этого вопроса.
+export const MODIFIERS = {
+  steal: { icon: '💰', name: 'Забрать очки', desc: 'Забрать очки у соперника — или вызвать его на баттл кубиками D20' },
+  flip: { icon: '🔄', name: 'Плюс на минус', desc: 'Счёт выбравшего меняет знак' },
+  swap: { icon: '🔀', name: 'Обмен очками', desc: 'Два игрока меняются счётом' },
+  secret: { icon: '🎁', name: 'Вопрос с секретом', desc: 'Вопрос достаётся другому игроку' },
+  hint: { icon: '💡', name: 'Подсказка ведущего', desc: 'Ведущий подсказывает, пока ему не надоест' },
+  wrong: { icon: '🙃', name: 'Только неправильно', desc: 'Очки — за неправильные ответы, минус — за правильные. Пока ведущему не надоест' },
+};
+export const MOD_ORDER = ['steal', 'flip', 'swap', 'secret', 'hint', 'wrong'];
+
+export function modKey(r, t, c) { return r + ':' + t + ':' + c; }
+
+// Постоянные эффекты на игроках: state.effects = { hint: [ids], wrong: [ids] }.
+export function hasEffect(state, kind, id) {
+  const e = state && state.effects && state.effects[kind];
+  return !!(e && id && e.indexOf(id) >= 0);
+}
+
+// Кто сейчас отвечает: нажавший кнопку или игрок, которому отдали «вопрос с секретом».
+export function answering(room) {
+  const s = room && room.state;
+  if (!s || s.phase !== 'question') return null;
+  const b = currentBuzz(room);
+  if (b) return { player: b.player, name: b.name, secret: false };
+  const c = s.current;
+  if (c && c.secretFor) return { player: c.secretFor, name: c.secretName || '', secret: true };
+  return null;
 }

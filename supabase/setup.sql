@@ -269,7 +269,7 @@ grant execute on function public.final_bet(text, integer) to authenticated;
 grant execute on function public.final_answer(text, text) to authenticated;
 grant execute on function public.final_ban(text, integer) to authenticated;
 
--- ---------- Кубик D6 ----------
+-- ---------- Кубик D20 ----------
 -- Число выбрасывает сервер, поэтому подкрутить результат нельзя.
 -- Ведущий может кинуть за игрока (p_player), игрок — только за себя.
 create or replace function public.dice_roll(p_code text, p_player uuid default null)
@@ -298,7 +298,7 @@ begin
   if (v_r -> 'values') ? v_uid::text then
     return (v_r #>> array['values', v_uid::text])::integer;
   end if;
-  v_val := 1 + floor(random() * 6)::integer;
+  v_val := 1 + floor(random() * 20)::integer;
   v_r := jsonb_set(v_r, array['values', v_uid::text], to_jsonb(v_val));
   update public.rooms set rolls = v_r where code = v_room.code;
   return v_val;

@@ -1,8 +1,8 @@
 import { $, esc, nl2br, fmtScore, qrSvg, inviteUrl, setUrlParams, toast, errMsg } from './util.js';
 import { playSound, unlockAudio } from './sounds.js';
 import { StageMedia, hasMedia } from './media.js';
-import { currentBuzz, banTurn, playerName, diceValues } from './game.js';
-import { dieHtml, pipsHtml } from './dice.js';
+import { banTurn, playerName, diceValues, MODIFIERS, hasEffect, answering } from './game.js';
+import { dieHtml } from './dice.js';
 
 // Экран для телевизора.
 export function startTV(api, root, code) {
@@ -180,7 +180,7 @@ TVScreen.prototype.doIntro = function (title, sub) {
 TVScreen.prototype.renderTop = function () {
   const top = this.el.top;
   const s = (this.room && this.room.state) || {};
-  const buzz = s.phase === 'question' ? currentBuzz(this.room) : null;
+  const buzz = answering(this.room);
   const f = s.final;
   const revealedBets = {};
   if (f && f.revealed) f.revealed.forEach((r) => { revealedBets[r.id] = r.bet; });
@@ -199,7 +199,7 @@ TVScreen.prototype.renderTop = function () {
       chip = document.createElement('div');
       chip.className = 'chip';
       chip.setAttribute('data-id', p.id);
-      chip.innerHTML = '<div class="chip-name"></div><div class="chip-score"></div><div class="chip-extra"></div>';
+      chip.innerHTML = '<div class="chip-eff"></div><div class="chip-name"></div><div class="chip-score"></div><div class="chip-extra"></div>';
       chip.classList.add('chip-new');
     }
     delete existing[p.id];
@@ -223,6 +223,9 @@ TVScreen.prototype.renderTop = function () {
     else if (f && s.phase === 'final' && (f.stage === 'bets' || f.stage === 'question') && f.participants.indexOf(p.id) >= 0) extra = ready.indexOf(p.id) >= 0 ? '✓ готов' : '…';
     else if (s.chooser === p.id && s.phase === 'board') extra = 'выбирает';
     chip.querySelector('.chip-extra').textContent = extra;
+    const eff = (hasEffect(s, 'hint', p.id) ? '💡' : '') + (hasEffect(s, 'wrong', p.id) ? '🙃' : '');
+    const effEl = chip.querySelector('.chip-eff');
+    if (effEl.textContent !== eff) effEl.textContent = eff;
     chip.classList.toggle('is-buzz', !!(buzz && buzz.player === p.id));
     chip.classList.toggle('is-locked', locked.indexOf(p.id) >= 0);
     chip.classList.toggle('is-chooser', s.chooser === p.id && s.phase === 'board');
@@ -267,6 +270,7 @@ TVScreen.prototype.view = function (s) {
   const phase = s.phase;
   if (phase === 'lobby') return { key: 'lobby', html: this.lobbyHtml() };
   if (phase === 'board') return { key: 'board-' + s.round, html: this.boardHtml(s) };
+  if (phase === 'mod' && s.mod) return { key: 'mod-' + s.mod.ts, html: this.modHtml(s) };
   if (phase === 'question' && s.current) {
     const c = s.current;
     return { key: 'q-' + c.r + '-' + c.t + '-' + c.c + '-' + (c.openedAt || ''), html: this.questionHtml(c, false), media: hasMedia(c.media) ? c.media : null };
@@ -312,6 +316,17 @@ TVScreen.prototype.boardHtml = function (s) {
   return html;
 };
 
+TVScreen.prototype.modHtml = function (s) {
+  const md = s.mod;
+  const M = MODIFIERS[md.type] || { icon: '✨', name: '', desc: '' };
+  let html = '<div class="tv-mod"><div class="mod-word">МОДИФИКАТОР</div>' +
+    '<div class="mod-card"><div class="mod-icon">' + M.icon + '</div><div class="mod-name">' + esc(M.name) + '</div>' +
+    '<div class="mod-desc">' + esc(M.desc) + '</div></div>';
+  if (md.done && md.result) html += '<div class="mod-result">' + esc(md.result) + '</div>';
+  else if (md.chooser) html += '<div class="mod-sub">Выбрал: <b>' + esc(playerName(this.players, md.chooser)) + '</b></div>';
+  return html + '</div>';
+};
+
 TVScreen.prototype.questionHtml = function (c, isAnswer) {
   let html = '<div class="q-card' + (isAnswer ? ' is-answer' : '') + '">';
   html += '<div class="q-head"><span class="q-topic">' + esc(c.topic) + '</span><span class="q-value">' + esc(c.value) + '</span></div>';
@@ -327,7 +342,7 @@ TVScreen.prototype.questionHtml = function (c, isAnswer) {
 
 TVScreen.prototype.renderBuzz = function () {
   const s = this.room.state || {};
-  const b = s.phase === 'question' ? currentBuzz(this.room) : null;
+  const b = answering(this.room);
   const el = this.el.buzz;
   const tvRoot = el.parentNode;
   if (tvRoot) tvRoot.classList.toggle('has-buzz', !!(b || (s.phase === 'question' && s.buzzer && s.buzzer.open)));
@@ -340,10 +355,12 @@ TVScreen.prototype.renderBuzz = function () {
     } else el.innerHTML = '';
     return;
   }
-  const key = b.round + ':' + b.player;
+  const tags = (hasEffect(s, 'hint', b.player) ? '<span class="buzz-tag">💡 подсказка ведущего</span>' : '') +
+    (hasEffect(s, 'wrong', b.player) ? '<span class="buzz-tag">🙃 отвечает только неправильно!</span>' : '');
+  const key = (b.secret ? 'secret:' + s.buzzer.round : b.round) + ':' + b.player + ':' + tags;
   if (key !== this.lastBuzzKey) {
     this.lastBuzzKey = key;
-    el.innerHTML = '<span class="buzz-label">Отвечает</span><span class="buzz-name">' + esc(b.name) + '</span>';
+    el.innerHTML = '<span class="buzz-label">' + (b.secret ? '🎁 Вопрос с секретом для' : 'Отвечает') + '</span><span class="buzz-name">' + esc(b.name) + '</span>' + tags;
     el.className = 'tv-buzz';
     void el.offsetWidth;
     el.className = 'tv-buzz show';
@@ -454,7 +471,7 @@ TVScreen.prototype.endHtml = function () {
   return html;
 };
 
-// ---------- Кубик D6 ----------
+// ---------- Кубик D20 ----------
 TVScreen.prototype.renderDice = function () {
   const s = this.room.state || {};
   const d = s.dice;
@@ -474,8 +491,10 @@ TVScreen.prototype.renderDice = function () {
   }
   box.className = 'tv-dice show';
   let title;
-  if (d.winner) title = '🏆 ' + esc(name(d.winner)) + '<small>выбросил больше всех</small>';
+  const bt = d.battle;
+  if (d.winner) title = '🏆 ' + esc(name(d.winner)) + (bt ? '<small>забирает ' + esc(fmtScore(bt.amount)) + '!</small>' : '<small>выбросил больше всех</small>');
   else if (d.tie && d.tie.length) title = 'Ничья!<small>перебрасывают: ' + d.tie.map((id) => esc(name(id))).join(', ') + '</small>';
+  else if (bt) title = '⚔ БАТТЛ!<small>на кону ' + esc(fmtScore(bt.amount)) + (d.round > 1 ? ' · переброс №' + (d.round - 1) : ' · бросайте D20 на телефонах') + '</small>';
   else title = '🎲 Бросаем кубик!' + (d.round > 1 ? '<small>переброс №' + (d.round - 1) + '</small>' : '<small>жмите кнопку на телефоне</small>');
   if (this.el.diceTitle.innerHTML !== title) this.el.diceTitle.innerHTML = title;
 

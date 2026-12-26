@@ -5,7 +5,7 @@ import {
 import { MEDIA_TYPES, hasMedia, previewHtml, mediaLabel, parseYouTube } from './media.js';
 import {
   defaultConfig, roundValues, buildBoard, initialState, roundDone, cellsLeft, currentBuzz, banTurn,
-  playerName, MAX_PLAYERS_LIMIT, placementLabels, diceValues, diceOutcome,
+  playerName, MAX_PLAYERS_LIMIT, placementLabels, diceValues, diceOutcome, MODIFIERS, MOD_ORDER, modKey, hasEffect, answering,
 } from './game.js';
 import Sortable from 'sortablejs';
 
@@ -229,12 +229,12 @@ AdminApp.prototype.playersHtml = function (s) {
     '<label class="small muted">шаг <select id="score-step" data-act-change="step">' +
     steps.map((v) => '<option' + (v === this.scoreStep ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label></div>';
   if (!this.players.length) return html + '<p class="muted">Пока никого. Пусть игроки сканируют QR на ТВ или откроют ссылку.</p>';
-  const buzz = s.phase === 'question' ? currentBuzz(this.room) : null;
+  const buzz = s.phase === 'question' ? answering(this.room) : null;
   const locked = (s.buzzer && s.buzzer.locked) || [];
   html += '<div class="plist">';
   this.players.forEach((p) => {
     const cls = buzz && buzz.player === p.id ? ' is-buzz' : (s.phase === 'question' && locked.indexOf(p.id) >= 0 ? ' is-locked' : '');
-    html += '<div class="prow' + cls + '"><div class="pname">' + esc(p.name) + (s.chooser === p.id ? ' <span class="tag">выбирает</span>' : '') + '</div>' +
+    html += '<div class="prow' + cls + '"><div class="pname">' + esc(p.name) + (s.chooser === p.id ? ' <span class="tag">выбирает</span>' : '') + this.effTagsHtml(s, p.id) + '</div>' +
       '<button class="pscore" data-act="editScore" data-id="' + p.id + '" title="Изменить счёт">' + fmtScore(p.score) + '</button>' +
       '<button class="btn btn-sm btn-ghost" data-act="score" data-id="' + p.id + '" data-d="-1">−</button>' +
       '<button class="btn btn-sm btn-ghost" data-act="score" data-id="' + p.id + '" data-d="1">+</button>' +
@@ -252,9 +252,10 @@ AdminApp.prototype.diceControlHtml = function (s) {
   const d = s.dice;
   const vals = diceValues(this.room);
   const name = (id) => esc(playerName(this.players, id));
-  let html = '<div class="dice-ctrl"><div class="row between"><h3>🎲 Кубик' + (d.round > 1 ? ' · переброс №' + (d.round - 1) : '') + '</h3>' +
+  const bt = d.battle;
+  let html = '<div class="dice-ctrl"><div class="row between"><h3>' + (bt ? '⚔ Баттл на ' + fmtScore(bt.amount) : '🎲 Кубик') + (d.round > 1 ? ' · переброс №' + (d.round - 1) : '') + '</h3>' +
     '<button class="btn btn-ghost btn-sm" data-act="diceClose">Закрыть</button></div>';
-  if (d.winner) html += '<div class="notice">Победил: <b>' + name(d.winner) + '</b> (' + vals[d.winner] + ')</div>';
+  if (d.winner) html += '<div class="notice">Победил: <b>' + name(d.winner) + '</b> (' + vals[d.winner] + ')' + (bt && bt.applied ? ' — забрал ' + fmtScore(bt.amount) : '') + '</div>';
   else if (d.tie && d.tie.length) html += '<div class="notice">Ничья у: ' + d.tie.map(name).join(', ') + '. Сейчас перебросят…</div>';
   html += '<div class="flist">';
   (d.active || []).forEach((id) => {
@@ -265,7 +266,8 @@ AdminApp.prototype.diceControlHtml = function (s) {
   });
   html += '</div><div class="row gap wrap mt">';
   if (d.tie && d.tie.length) html += '<button class="btn btn-gold btn-sm" data-act="diceRetie">Перебросить ничью сейчас</button>';
-  if (d.winner) html += '<button class="btn btn-gold btn-sm" data-act="diceChooser">Сделать выбирающим</button>';
+  if (d.winner && !bt) html += '<button class="btn btn-gold btn-sm" data-act="diceChooser">Сделать выбирающим</button>';
+  if (d.winner && bt) html += '<button class="btn btn-gold btn-sm" data-act="diceClose">Готово</button>';
   html += '<button class="btn btn-ghost btn-sm" data-act="diceAgain">Бросить заново</button></div></div>';
   return html;
 };
@@ -284,10 +286,11 @@ AdminApp.prototype.diceStart = function () {
   };
 };
 
-AdminApp.prototype.startDice = function (ids) {
+AdminApp.prototype.startDice = function (ids, battle, extra) {
   this._diceKey = null;
   return this.mutate((st) => {
-    st.dice = { id: genId('d'), open: true, round: 1, active: ids, all: ids, winner: null, tie: null, ts: ts() };
+    st.dice = { id: genId('d'), open: true, round: 1, active: ids, all: ids, winner: null, tie: null, ts: ts(), battle: battle || null };
+    if (extra) extra(st);
   });
 };
 
@@ -303,7 +306,25 @@ AdminApp.prototype.processDice = function () {
   this._diceKey = key;
   const self = this;
   if (out.leaders.length === 1) {
-    this.mutate((st) => { st.dice.open = false; st.dice.winner = out.leaders[0]; st.dice.tie = null; });
+    const win = out.leaders[0];
+    const bt = d.battle;
+    if (bt && !bt.applied) {
+      // Баттл: победитель забирает очки у проигравшего.
+      const loser = (d.all || []).filter((id) => id !== win)[0];
+      const pw = this.players.find((p) => p.id === win);
+      const pl = this.players.find((p) => p.id === loser);
+      if (pw && pl) {
+        this.setScore(pw.id, pw.score + bt.amount);
+        this.setScore(pl.id, pl.score - bt.amount);
+      }
+      const txt = playerName(this.players, win) + ' забирает ' + fmtScore(bt.amount) + ' · ' + playerName(this.players, loser) + ' −' + fmtScore(bt.amount);
+      this.mutate((st) => {
+        st.dice.open = false; st.dice.winner = win; st.dice.tie = null; st.dice.battle.applied = true;
+        if (st.mod && st.phase === 'mod') st.mod.result = txt;
+      });
+      return;
+    }
+    this.mutate((st) => { st.dice.open = false; st.dice.winner = win; st.dice.tie = null; });
   } else {
     this.mutate((st) => { st.dice.open = false; st.dice.tie = out.leaders; });
     clearTimeout(this._tieT);
@@ -329,6 +350,7 @@ AdminApp.prototype.phaseControlHtml = function (s) {
       '<button class="btn btn-gold btn-xl" data-act="startGame">▶ Начать игру</button>';
   }
   if (s.phase === 'board') return this.boardControlHtml(s);
+  if (s.phase === 'mod' && s.mod) return this.modControlHtml(s);
   if (s.phase === 'question') return this.questionControlHtml(s);
   if (s.phase === 'answer') {
     const c = s.current;
@@ -360,13 +382,18 @@ AdminApp.prototype.roundTabsHtml = function (s) {
 AdminApp.prototype.boardControlHtml = function (s) {
   const r = s.rounds[s.round];
   let html = this.roundTabsHtml(s);
-  html += '<p class="muted small">Нажмите на ячейку, чтобы открыть вопрос на ТВ.' + (s.chooser ? ' Выбирает: <b>' + esc(playerName(this.players, s.chooser)) + '</b>' : '') + '</p>';
-  html += '<div class="a-board" style="--cols:' + r.values.length + '">';
+  html += '<div class="row between wrap gap"><p class="muted small">' + (this.modMode
+    ? '✨ <b>Режим модификаторов:</b> нажмите на ячейку, чтобы спрятать в ней модификатор или убрать его. Игроки их не видят.'
+    : 'Нажмите на ячейку, чтобы открыть вопрос на ТВ.' + (s.chooser ? ' Выбирает: <b>' + esc(playerName(this.players, s.chooser)) + '</b>' : '')) + '</p>' +
+    '<button class="btn btn-sm ' + (this.modMode ? 'btn-gold' : 'btn-ghost') + '" data-act="modMode">' + (this.modMode ? '✓ Готово' : '✨ Модификаторы') + '</button></div>';
+  html += '<div class="a-board' + (this.modMode ? ' mod-mode' : '') + '" style="--cols:' + r.values.length + '">';
   r.topics.forEach((t, ti) => {
     html += '<div class="a-brow"><div class="a-btopic">' + esc(t.title) + '</div>';
     r.values.forEach((v, ci) => {
       const played = t.played[ci];
-      html += '<button class="a-bcell' + (played ? ' played' : '') + '" data-act="openCell" data-t="' + ti + '" data-c="' + ci + '">' + (played ? '·' : v) + '</button>';
+      const mod = this.cellMod(s.round, ti, ci);
+      const mi = mod && MODIFIERS[mod.type] ? '<i class="a-mod" title="' + esc(MODIFIERS[mod.type].name) + '">' + MODIFIERS[mod.type].icon + '</i>' : '';
+      html += '<button class="a-bcell' + (played ? ' played' : '') + (mod ? ' has-mod' : '') + '" data-act="openCell" data-t="' + ti + '" data-c="' + ci + '">' + (played ? '·' : v) + mi + '</button>';
     });
     html += '</div>';
   });
@@ -401,7 +428,7 @@ AdminApp.prototype.questionControlHtml = function (s) {
   const c = s.current;
   const cell = this.cellData(c.r, c.t, c.c);
   const q = (cell && cell.q) || {};
-  const b = currentBuzz(this.room);
+  const b = answering(this.room);
   const locked = s.buzzer.locked || [];
   let html = '<div class="q-ctrl-head"><span>' + esc(c.topic) + '</span><b>' + esc(c.value) + '</b></div>';
   html += '<div class="q-ctrl-text">' + (q.text ? nl2br(q.text) : '<i class="muted">без текста</i>') + '</div>';
@@ -411,9 +438,16 @@ AdminApp.prototype.questionControlHtml = function (s) {
     (hasMedia(q.answerMedia) ? '<div class="small muted">+ ' + esc(mediaLabel(q.answerMedia)) + '</div>' : '') + '</div>';
 
   if (b) {
-    html += '<div class="buzz-who">Отвечает: <b>' + esc(b.name) + '</b></div>' +
-      '<div class="row gap"><button class="btn btn-red btn-xl grow" data-act="wrong">✕ Неверно −' + c.value + '</button>' +
-      '<button class="btn btn-green btn-xl grow" data-act="correct">✓ Верно +' + c.value + '</button></div>';
+    html += '<div class="buzz-who">Отвечает: <b>' + esc(b.name) + '</b>' + (b.secret ? ' · 🎁 вопрос с секретом' : '') + '</div>';
+    if (hasEffect(s, 'hint', b.player)) html += '<div class="notice small mb">💡 У игрока «Подсказка ведущего» — можно подсказывать.</div>';
+    if (hasEffect(s, 'wrong', b.player)) {
+      html += '<div class="notice small mb">🙃 Игрок должен ответить <b>неправильно</b>: за неправильный ответ +' + c.value + ', за правильный −' + c.value + '.</div>' +
+        '<div class="row gap"><button class="btn btn-green btn-xl grow" data-act="invGood">✓ Ответил неправильно +' + c.value + '</button>' +
+        '<button class="btn btn-red btn-xl grow" data-act="invBad">✕ Ответил правильно −' + c.value + '</button></div>';
+    } else {
+      html += '<div class="row gap"><button class="btn btn-red btn-xl grow" data-act="wrong">✕ Неверно −' + c.value + '</button>' +
+        '<button class="btn btn-green btn-xl grow" data-act="correct">✓ Верно +' + c.value + '</button></div>';
+    }
   } else if (!s.buzzer.open) {
     html += '<button class="btn btn-gold btn-xl" data-act="openBuzzer">🔔 Открыть кнопки</button>';
   } else {
@@ -538,15 +572,34 @@ AdminApp.prototype.onClick = async function (e) {
     case 'goRound': {
       const i = Number(d('i'));
       return this.mutate((st) => {
-        st.phase = 'board'; st.round = i; st.current = null; st.buzzer.open = false;
+        st.phase = 'board'; st.round = i; st.current = null; st.buzzer.open = false; st.mod = null;
         st.intro = { title: st.rounds[i].name, ts: ts() };
       });
     }
-    case 'openCell': return this.openCell(s.round, Number(d('t')), Number(d('c')));
+    case 'openCell':
+      if (this.modMode) return this.assignMod(s.round, Number(d('t')), Number(d('c')));
+      return this.openCell(s.round, Number(d('t')), Number(d('c')));
     case 'openBuzzer': return this.mutate((st) => { st.buzzer.open = true; st.sfx = { type: 'open', ts: ts() }; });
     case 'closeBuzzer': return this.mutate((st) => { st.buzzer.open = false; });
     case 'correct': return this.markCorrect();
     case 'wrong': return this.markWrong();
+    case 'invGood': return this.judgeAndLock(1, 'green');
+    case 'invBad': return this.judgeAndLock(-1, 'red');
+    // ----- модификаторы -----
+    case 'modMode': this.modMode = !this.modMode; return this.render();
+    case 'modPick': this.modSel = this.modSel || {}; this.modSel[d('k')] = d('id'); return this.render();
+    case 'modAmount': {
+      const k = d('k');
+      const v = await promptModal(k === 'battle' ? 'Сколько забирает победитель баттла' : 'Сколько забрать', (this.modSel || {})[k], { type: 'number', inputmode: 'numeric' });
+      if (v === null || v === '' || !(Number(v) > 0)) return;
+      this.modSel[k] = Math.round(Number(v));
+      return this.render();
+    }
+    case 'modApply': return this.modApply();
+    case 'modBattle': return this.modBattle();
+    case 'modCancel': case 'modBoard': return this.mutate((st) => { st.phase = 'board'; st.mod = null; });
+    case 'modOpenQ': { const md = s.mod; return this._openCell(md.r, md.t, md.c); }
+    case 'effOff': { const k = d('k'); const id = d('id'); return this.mutate((st) => { st.effects = st.effects || {}; st.effects[k] = (st.effects[k] || []).filter((x) => x !== id); }); }
     case 'reveal': return this.revealAnswer(null);
     case 'cancelCell': return this.mutate((st) => { st.phase = 'board'; st.current = null; st.buzzer.open = false; });
     case 'toBoard': return this.mutate((st) => { st.phase = 'board'; st.current = null; st.buzzer.open = false; });
@@ -555,7 +608,10 @@ AdminApp.prototype.onClick = async function (e) {
     // ----- кубик -----
     case 'diceStart': return this.diceStart();
     case 'diceClose': clearTimeout(this._tieT); return this.mutate((st) => { st.dice = null; });
-    case 'diceAgain': return this.startDice((s.dice && s.dice.all) || this.players.map((p) => p.id));
+    case 'diceAgain': {
+      const bt = s.dice && s.dice.battle;
+      return this.startDice((s.dice && s.dice.all) || this.players.map((p) => p.id), bt && !bt.applied ? { amount: bt.amount, applied: false } : null);
+    }
     case 'diceRetie': return this.retie(null);
     case 'diceChooser': return this.mutate((st) => { st.chooser = st.dice.winner; st.dice = null; });
     case 'diceRollFor': return this.api.diceRoll(this.code, d('id')).catch((er) => toast(errMsg(er), 'error'));
@@ -663,11 +719,16 @@ AdminApp.prototype.playerMenu = async function (id) {
   const self = this;
   const m = openModal('<h3>' + esc(p.name) + '</h3><p class="muted">Счёт: ' + fmtScore(p.score) + '</p>' +
     '<div class="col gap"><button class="btn btn-ghost" data-m="chooser">Сделать выбирающим</button>' +
+    '<button class="btn btn-ghost" data-m="hint">' + (hasEffect(this.room.state, 'hint', id) ? 'Выключить' : 'Включить') + ' 💡 подсказку ведущего</button>' +
+    '<button class="btn btn-ghost" data-m="wrong">' + (hasEffect(this.room.state, 'wrong', id) ? 'Выключить' : 'Включить') + ' 🙃 «только неправильно»</button>' +
     '<button class="btn btn-ghost" data-m="zero">Обнулить счёт</button>' +
     '<button class="btn btn-red" data-m="kick">Удалить из игры</button>' +
     '<button class="btn btn-ghost" data-close>Закрыть</button></div>');
   $('[data-m=chooser]', m.el).onclick = () => { m.close(); self.mutate((st) => { st.chooser = id; }); };
   $('[data-m=zero]', m.el).onclick = () => { m.close(); self.setScore(id, 0); };
+  ['hint', 'wrong'].forEach((k) => {
+    $('[data-m=' + k + ']', m.el).onclick = () => { m.close(); self.toggleEffect(k, id); };
+  });
   $('[data-m=kick]', m.el).onclick = async () => {
     m.close();
     if (!(await confirmModal('Удалить ' + p.name + ' из игры?', '', 'Удалить', true))) return;
@@ -679,6 +740,8 @@ AdminApp.prototype.playerMenu = async function (id) {
 
 AdminApp.prototype.openCell = function (r, t, c) {
   const s = this.room.state;
+  const mod = this.cellMod(r, t, c);
+  if (mod && !s.rounds[r].topics[t].played[c] && MODIFIERS[mod.type]) return this.startMod(r, t, c, mod);
   if (s.rounds[r].topics[t].played[c]) {
     const self = this;
     confirmModal('Ячейка уже сыграна', 'Открыть её ещё раз?', 'Открыть').then((ok) => { if (ok) self._openCell(r, t, c); });
@@ -687,7 +750,7 @@ AdminApp.prototype.openCell = function (r, t, c) {
   this._openCell(r, t, c);
 };
 
-AdminApp.prototype._openCell = function (r, t, c) {
+AdminApp.prototype._openCell = function (r, t, c, extra) {
   const cell = this.cellData(r, t, c);
   if (!cell || !cell.q) return toast('В этой ячейке нет вопроса', 'error');
   const q = cell.q;
@@ -695,6 +758,15 @@ AdminApp.prototype._openCell = function (r, t, c) {
   return this.mutate((st) => {
     st.phase = 'question';
     st.current = { r: r, t: t, c: c, value: cell.value, topic: title, text: q.text || '', media: q.media || null, answer: null, answerMedia: null, openedAt: Date.now() };
+    st.mod = null;
+    if (extra && extra.secretFor) {
+      // Вопрос с секретом: отвечает только выбранный игрок, кнопки у остальных заблокированы.
+      st.current.secretFor = extra.secretFor;
+      st.current.secretName = extra.secretName;
+      st.buzzer = { open: false, round: (st.buzzer.round || 0) + 1, locked: extra.locked || [] };
+      st.sfx = { type: 'question', ts: ts() };
+      return;
+    }
     st.buzzer = { open: !!st.autoOpen, round: (st.buzzer.round || 0) + 1, locked: [] };
     st.sfx = { type: st.autoOpen ? 'open' : 'question', ts: ts() };
   });
@@ -702,7 +774,7 @@ AdminApp.prototype._openCell = function (r, t, c) {
 
 AdminApp.prototype.markCorrect = function () {
   const s = this.room.state;
-  const b = currentBuzz(this.room);
+  const b = answering(this.room);
   if (!b) return;
   this.addScore(b.player, s.current.value);
   const self = this;
@@ -712,13 +784,27 @@ AdminApp.prototype.markCorrect = function () {
 };
 
 AdminApp.prototype.markWrong = function () {
+  return this.judgeAndLock(-1, 'red');
+};
+
+// Ответ засчитан (sign = +1/−1 от стоимости), ячейка не закрывается: игрок блокируется,
+// кнопки снова открываются остальным. После «вопроса с секретом» кнопки остальным
+// ведущий открывает сам.
+AdminApp.prototype.judgeAndLock = function (sign, color) {
   const s = this.room.state;
-  const b = currentBuzz(this.room);
+  const b = answering(this.room);
   if (!b) return;
-  this.addScore(b.player, -s.current.value);
+  this.addScore(b.player, sign * s.current.value);
   const ids = this.players.map((p) => p.id);
   this.mutate((st) => {
-    st.flash = { color: 'red', ts: ts() };
+    st.flash = { color: color, ts: ts() };
+    if (b.secret) {
+      st.current.secretFor = null;
+      st.buzzer.locked = [b.player];
+      st.buzzer.round += 1;
+      st.buzzer.open = false;
+      return;
+    }
     if (st.buzzer.locked.indexOf(b.player) < 0) st.buzzer.locked.push(b.player);
     st.buzzer.round += 1;
     st.buzzer.open = ids.some((id) => st.buzzer.locked.indexOf(id) < 0);
@@ -1210,6 +1296,196 @@ AdminApp.prototype.createGame = async function () {
     toast(errMsg(e), 'error');
     if (btn) { btn.disabled = false; btn.textContent = '🎲 Собрать игру'; }
   }
+};
+
+
+// =====================================================================
+//  Модификаторы
+// =====================================================================
+AdminApp.prototype.cellMod = function (r, t, c) {
+  const m = this.board && this.board.mods;
+  return (m && m[modKey(r, t, c)]) || null;
+};
+
+AdminApp.prototype.saveMods = function () {
+  return this.api.saveSecrets(this.code, this.board).catch((e) => toast(errMsg(e), 'error'));
+};
+
+AdminApp.prototype.assignMod = function (r, t, c) {
+  const self = this;
+  const cur = this.cellMod(r, t, c);
+  const s = this.room.state;
+  const title = s.rounds[r].topics[t].title + ' · ' + s.rounds[r].values[c];
+  let html = '<h3>✨ Модификатор</h3><p class="muted small">' + esc(title) +
+    '. Сработает, когда эту ячейку выберут. Потом ячейка останется на табло — её можно выбрать ещё раз и ответить на вопрос.</p><div class="col gap mt">';
+  MOD_ORDER.forEach((k) => {
+    const m = MODIFIERS[k];
+    html += '<button class="btn mod-opt ' + (cur && cur.type === k ? 'btn-gold' : 'btn-ghost') + '" data-mod="' + k + '"><b>' + m.icon + ' ' + esc(m.name) + '</b><small>' + esc(m.desc) + '</small></button>';
+  });
+  html += '</div><div class="row gap mt">' + (cur ? '<button class="btn btn-red-ghost grow" data-mod="">Убрать модификатор</button>' : '') +
+    '<button class="btn btn-ghost grow" data-close>Закрыть</button></div>';
+  const m = openModal(html);
+  $all('[data-mod]', m.el).forEach((b) => {
+    b.onclick = () => {
+      const k = b.getAttribute('data-mod');
+      m.close();
+      self.board.mods = self.board.mods || {};
+      if (k) self.board.mods[modKey(r, t, c)] = { type: k };
+      else delete self.board.mods[modKey(r, t, c)];
+      self.render();
+      self.saveMods();
+    };
+  });
+};
+
+AdminApp.prototype.consumeMod = function (md) {
+  if (this.board && this.board.mods) {
+    delete this.board.mods[modKey(md.r, md.t, md.c)];
+    this.saveMods();
+  }
+};
+
+AdminApp.prototype.startMod = function (r, t, c, mod) {
+  const s = this.room.state;
+  const chooser = s.chooser && this.players.some((p) => p.id === s.chooser) ? s.chooser : null;
+  // x/y — выбранные игроки: steal — x «у кого», y «кто забирает»; swap — x и y; остальные — только x.
+  this.modSel = { x: null, y: null, amount: 1000, battle: 2000 };
+  if (mod.type === 'steal') this.modSel.y = chooser;
+  else if (mod.type !== 'secret') this.modSel.x = chooser;
+  const title = this.board.rounds[r].topics[t].title;
+  const cell = this.cellData(r, t, c);
+  return this.mutate((st) => {
+    st.phase = 'mod';
+    st.current = null;
+    st.buzzer.open = false;
+    st.mod = { type: mod.type, r: r, t: t, c: c, topic: title, value: cell ? cell.value : s.rounds[r].values[c], chooser: chooser, done: false, result: '', ts: ts() };
+    st.sfx = { type: 'mod', ts: ts() };
+  });
+};
+
+AdminApp.prototype.effTagsHtml = function (s, id) {
+  let h = '';
+  if (hasEffect(s, 'hint', id)) h += ' <button class="tag eff" data-act="effOff" data-k="hint" data-id="' + id + '" title="Выключить">💡 подсказка ✕</button>';
+  if (hasEffect(s, 'wrong', id)) h += ' <button class="tag eff" data-act="effOff" data-k="wrong" data-id="' + id + '" title="Выключить">🙃 только неправильно ✕</button>';
+  return h;
+};
+
+AdminApp.prototype.toggleEffect = function (kind, id) {
+  return this.mutate((st) => {
+    st.effects = st.effects || {};
+    const list = st.effects[kind] || [];
+    st.effects[kind] = list.indexOf(id) >= 0 ? list.filter((x) => x !== id) : list.concat([id]);
+  });
+};
+
+AdminApp.prototype.modControlHtml = function (s) {
+  const md = s.mod;
+  const M = MODIFIERS[md.type] || { icon: '✨', name: md.type, desc: '' };
+  const sel = this.modSel || (this.modSel = { x: null, y: null, amount: 1000, battle: 2000 });
+  let html = '<div class="q-ctrl-head"><span>' + esc(md.topic) + '</span><b>' + esc(md.value) + '</b></div>' +
+    '<div class="mod-ctrl-title">✨ ' + M.icon + ' ' + esc(M.name) + '</div>' +
+    '<p class="muted small">' + esc(M.desc) + (md.chooser ? '. Выбрал: <b>' + esc(playerName(this.players, md.chooser)) + '</b>' : '') + '</p>';
+  if (md.done) {
+    html += '<div class="notice">' + esc(md.result || 'Готово') + '</div>' +
+      '<p class="muted small">Ячейка осталась на табло — её можно выбрать ещё раз.</p>' +
+      '<div class="row gap wrap mt"><button class="btn btn-gold grow" data-act="modBoard">← К табло</button>' +
+      '<button class="btn btn-ghost grow" data-act="modOpenQ">Открыть этот вопрос сейчас</button></div>';
+    return html;
+  }
+  const self = this;
+  const picker = (k, label, skip) => {
+    let h = '<div class="mod-pick"><div class="small muted">' + label + '</div><div class="row gap wrap">';
+    self.players.forEach((p) => {
+      if (skip && skip === p.id) return;
+      h += '<button class="btn btn-sm ' + (sel[k] === p.id ? 'btn-gold' : 'btn-ghost') + '" data-act="modPick" data-k="' + k + '" data-id="' + p.id + '">' +
+        esc(p.name) + ' <small>' + fmtScore(p.score) + '</small></button>';
+    });
+    return h + '</div></div>';
+  };
+  const t = md.type;
+  if (!this.players.length) html += '<p class="muted">Нет игроков.</p>';
+  else if (t === 'steal') {
+    html += picker('y', 'Кто забирает') + picker('x', 'У кого забрать / с кем баттл') +
+      '<div class="row gap wrap mt"><button class="btn btn-gold grow" data-act="modApply">💰 Забрать ' + fmtScore(sel.amount) + '</button>' +
+      '<button class="btn btn-red grow" data-act="modBattle">⚔ Баттл на ' + fmtScore(sel.battle) + '</button></div>' +
+      '<div class="row gap wrap"><button class="btn btn-ghost btn-sm" data-act="modAmount" data-k="amount">✎ сумма «забрать»</button>' +
+      '<button class="btn btn-ghost btn-sm" data-act="modAmount" data-k="battle">✎ сумма баттла</button></div>' +
+      '<p class="muted small">Баттл: оба бросают D20 на телефонах, у кого больше — забирает сумму у другого. Ничья — переброс.</p>';
+  } else if (t === 'swap') {
+    html += picker('x', 'Кто меняется') + picker('y', 'С кем') + '<button class="btn btn-gold btn-xl mt" data-act="modApply">🔀 Поменять счёт</button>';
+  } else if (t === 'flip') {
+    html += picker('x', 'Чей счёт перевернуть (по умолчанию — выбравший)') + '<button class="btn btn-gold btn-xl mt" data-act="modApply">🔄 Плюс на минус</button>';
+  } else if (t === 'secret') {
+    html += picker('x', 'Кто отвечает на вопрос', md.chooser) + '<button class="btn btn-gold btn-xl mt" data-act="modApply">🎁 Отдать вопрос</button>';
+  } else {
+    html += picker('x', 'Кому (по умолчанию — выбравший)') + '<button class="btn btn-gold btn-xl mt" data-act="modApply">' + M.icon + ' Включить</button>' +
+      '<p class="muted small">Действует на все следующие вопросы, пока вы не выключите (✕ у игрока в списке справа).</p>';
+  }
+  html += '<div class="row gap wrap mt"><button class="btn btn-ghost btn-sm" data-act="modCancel">Отмена (модификатор останется в ячейке)</button></div>';
+  return html;
+};
+
+AdminApp.prototype.modApply = function () {
+  const s = this.room.state;
+  const md = s.mod;
+  if (!md || md.done) return;
+  const sel = this.modSel || {};
+  const P = (id) => this.players.find((p) => p.id === id);
+  const a = P(sel.x); const b = P(sel.y);
+  const t = md.type;
+  let result = '';
+  let eff = null;
+  if (t === 'steal' || t === 'swap') {
+    if (!a || !b) return toast('Выберите двух игроков', 'error');
+    if (a.id === b.id) return toast('Нужны два разных игрока', 'error');
+  } else if (!a) return toast('Выберите игрока', 'error');
+  if (t === 'steal') {
+    this.setScore(b.id, b.score + sel.amount);
+    this.setScore(a.id, a.score - sel.amount);
+    result = b.name + ' забирает ' + fmtScore(sel.amount) + ' · ' + a.name + ' −' + fmtScore(sel.amount);
+  } else if (t === 'swap') {
+    const sa = a.score; const sb = b.score;
+    this.setScore(a.id, sb);
+    this.setScore(b.id, sa);
+    result = a.name + ' и ' + b.name + ' поменялись счётом';
+  } else if (t === 'flip') {
+    const old = a.score;
+    this.setScore(a.id, -old);
+    result = a.name + ': ' + fmtScore(old) + ' → ' + fmtScore(-old);
+  } else if (t === 'secret') {
+    this.consumeMod(md);
+    const locked = this.players.filter((p) => p.id !== a.id).map((p) => p.id);
+    return this._openCell(md.r, md.t, md.c, { secretFor: a.id, secretName: a.name, locked: locked });
+  } else if (t === 'hint' || t === 'wrong') {
+    eff = t;
+    result = a.name + (t === 'hint' ? ': ведущий подсказывает, пока ему не надоест' : ': отвечает только неправильно, пока ведущему не надоест');
+  }
+  this.consumeMod(md);
+  return this.mutate((st) => {
+    st.mod.done = true;
+    st.mod.result = result;
+    st.sfx = { type: 'reveal', ts: ts() };
+    if (eff) {
+      st.effects = st.effects || {};
+      const list = st.effects[eff] || [];
+      if (list.indexOf(a.id) < 0) st.effects[eff] = list.concat([a.id]);
+    }
+  });
+};
+
+AdminApp.prototype.modBattle = function () {
+  const md = this.room.state.mod;
+  if (!md || md.done) return;
+  const sel = this.modSel || {};
+  const a = this.players.find((p) => p.id === sel.x);
+  const b = this.players.find((p) => p.id === sel.y);
+  if (!a || !b || a.id === b.id) return toast('Выберите двух разных игроков', 'error');
+  this.consumeMod(md);
+  const amount = sel.battle;
+  return this.startDice([b.id, a.id], { amount: amount, applied: false }, (st) => {
+    st.mod.done = true;
+    st.mod.result = 'Баттл: ' + b.name + ' ⚔ ' + a.name + ' — на кону ' + fmtScore(amount);
+  });
 };
 
 // Импорт и шаг счёта — через делегирование change.

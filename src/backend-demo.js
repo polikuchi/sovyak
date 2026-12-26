@@ -93,6 +93,7 @@ export function createDemoBackend() {
       save(db);
     },
     async getSecrets(code) { return delay(load().secrets[code] || null); },
+    async saveSecrets(code, board) { const db = load(); db.secrets[code] = board; save(db); return delay(null); },
     async listMyRooms() {
       const db = load();
       return Object.keys(db.rooms).map((k) => db.rooms[k]).sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
@@ -158,7 +159,7 @@ export function createDemoBackend() {
       let r = room.rolls;
       if (!r || r.id !== d.id || r.round !== d.round) r = { id: d.id, round: d.round, values: {} };
       if (r.values[who] != null) return r.values[who];
-      const v = 1 + Math.floor(Math.random() * 6);
+      const v = 1 + Math.floor(Math.random() * 20);
       r.values[who] = v;
       room.rolls = r;
       save(db);

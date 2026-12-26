@@ -92,6 +92,9 @@ export function createSupabaseBackend(cfg) {
       const row = check(await sb.from('room_secrets').select('board').eq('code', code).maybeSingle());
       return row ? row.board : null;
     },
+    async saveSecrets(code, board) {
+      check(await sb.from('room_secrets').update({ board: board }).eq('code', code));
+    },
     async listMyRooms() {
       if (!user) return [];
       return check(await sb.from('rooms').select('code,created_at,state').eq('admin_id', user.id).order('created_at', { ascending: false }));

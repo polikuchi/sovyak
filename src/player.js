@@ -1,5 +1,5 @@
 import { $, $all, esc, nl2br, fmtScore, toast, errMsg, setUrlParams, confirmModal } from './util.js';
-import { currentBuzz, banTurn, playerName, diceValues } from './game.js';
+import { currentBuzz, banTurn, playerName, diceValues, MODIFIERS, hasEffect } from './game.js';
 import { dieHtml } from './dice.js';
 
 const NAME_KEY = 'sovyak-player-name';
@@ -119,6 +119,11 @@ PlayerScreen.prototype.view = function (s, me) {
     return { key: 'board', html: '<div class="p-msg"><div class="p-big">Смотрите на экран</div>' +
       (s.chooser ? '<p>Вопрос выбирает <b>' + esc(name(s.chooser)) + '</b>' + (s.chooser === this.me ? ' — это вы!' : '') + '</p>' : '') + '</div>' };
   }
+  if (s.phase === 'mod' && s.mod) {
+    const M = MODIFIERS[s.mod.type] || { icon: '✨', name: '' };
+    return { key: 'mod-' + s.mod.ts + '-' + (s.mod.result || ''), html: '<div class="p-msg p-mod"><div class="p-modword">МОДИФИКАТОР</div><div class="p-big">' + M.icon + ' ' + esc(M.name) + '</div>' +
+      (s.mod.result ? '<p>' + esc(s.mod.result) + '</p>' : '<p class="muted">Смотрите на экран</p>') + '</div>' };
+  }
   if (s.phase === 'question') return this.buzzView(s);
   if (s.phase === 'answer') return { key: 'answer', html: '<div class="p-msg"><div class="p-big">Ответ на экране</div></div>' };
   if (s.phase === 'final' && s.final) return this.finalView(s, me);
@@ -135,15 +140,20 @@ PlayerScreen.prototype.buzzView = function (s) {
   const b = currentBuzz(room);
   const open = s.buzzer && s.buzzer.open;
   const locked = s.buzzer && (s.buzzer.locked || []).indexOf(this.me) >= 0;
+  const secret = s.current && s.current.secretFor && !b ? s.current : null;
   let cls = 'closed'; let label = 'Кнопка ещё закрыта'; let sub = 'Слушайте вопрос';
-  if (locked) { cls = 'locked'; label = 'Вы уже отвечали'; sub = 'Ждём остальных'; }
+  if (secret && secret.secretFor === this.me) { cls = 'mine'; label = '🎁 ВОПРОС ВАМ!'; sub = 'Отвечайте вслух'; }
+  else if (secret) { cls = 'other'; label = secret.secretName || ''; sub = 'отвечает на вопрос с секретом'; }
+  else if (locked) { cls = 'locked'; label = 'Вы уже отвечали'; sub = 'Ждём остальных'; }
   else if (b && b.player === this.me) { cls = 'mine'; label = 'ВЫ ПЕРВЫЙ!'; sub = 'Отвечайте вслух'; }
   else if (b) { cls = 'other'; label = b.name; sub = 'отвечает'; }
   else if (open) { cls = 'open'; label = 'ЖМИ!'; sub = ''; }
-  const html = '<div class="buzz-area"><button class="buzz-btn ' + cls + '" id="buzz-btn"><span class="buzz-l">' + esc(label) + '</span><span class="buzz-s">' + esc(sub) + '</span></button></div>';
+  const effs = (hasEffect(s, 'wrong', this.me) ? '<div class="p-eff">🙃 Отвечайте только <b>неправильно</b> — за это дают очки!</div>' : '') +
+    (hasEffect(s, 'hint', this.me) ? '<div class="p-eff">💡 Ведущий может вам подсказывать</div>' : '');
+  const html = '<div class="buzz-area">' + effs + '<button class="buzz-btn ' + cls + '" id="buzz-btn"><span class="buzz-l">' + esc(label) + '</span><span class="buzz-s">' + esc(sub) + '</span></button></div>';
   const self = this;
   return {
-    key: 'buzz', html: html,
+    key: 'buzz-' + effs.length, html: html,
     bind: function (body) {
       const btn = $('#buzz-btn', body);
       const press = (e) => {
@@ -289,12 +299,12 @@ PlayerScreen.prototype.diceView = function (s) {
     html += '<div class="p-big">' + (d.winner === this.me ? '🏆 Вы выиграли!' : '🏆 ' + esc(name(d.winner))) + '</div>' +
       (mine != null ? dieHtml(mine) : '');
   } else if (!inGame) {
-    html += '<div class="p-big">🎲 Кубик</div><p>Бросают: ' + (d.active || []).map((id) => esc(name(id))).join(', ') + '</p><p class="muted">Смотрите на экран</p>';
+    html += '<div class="p-big">' + (d.battle ? '⚔ Баттл' : '🎲 Кубик') + '</div><p>Бросают: ' + (d.active || []).map((id) => esc(name(id))).join(', ') + '</p><p class="muted">Смотрите на экран</p>';
   } else if (mine != null) {
     html += '<div class="p-big">Вам выпало</div>' + dieHtml(mine, 'land') +
       '<p class="muted">' + (d.tie && d.tie.length ? (d.tie.indexOf(this.me) >= 0 ? 'Ничья — сейчас перебросите!' : 'Вы выбыли') : 'Ждём остальных…') + '</p>';
   } else {
-    html += '<div class="p-big">' + (d.round > 1 ? 'Ничья! Перебрасывайте' : 'Ваш бросок') + '</div>' +
+    html += '<div class="p-big">' + (d.round > 1 ? 'Ничья! Перебрасывайте' : d.battle ? '⚔ Баттл на ' + fmtScore(d.battle.amount) + '!' : 'Ваш бросок') + '</div>' +
       '<button class="dice-btn" id="dice-btn">' + dieHtml(null) + '<span>Кинуть кубик</span></button>';
   }
   html += '</div>';
