@@ -3,7 +3,7 @@
   "private": true,
   "description": "СОВЯК — интерактивная викторина",
   "scripts": {
-    "build": "esbuild src/main.js --bundle --minify --target=chrome51,safari11 --format=iife --outfile=assets/app.js"
+    "build": "esbuild src/main.js --bundle --minify --target=chrome51,safari11 --format=iife --outfile=assets/app.js && node stamp.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.0.0",
