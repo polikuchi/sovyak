@@ -75,13 +75,13 @@ export function buildBoard(config, packs) {
   rounds.forEach((r, ri) => r.topics.forEach((t, ti) => t.cells.forEach((c, ci) => {
     if (c.q && c.q.mod && MODIFIERS[c.q.mod]) mods[modKey(ri, ti, ci)] = { type: c.q.mod };
   })));
-  return { board: { rounds: rounds, final: final, mods: mods }, errors: errors };
+  return { board: { rounds: rounds, final: final, mods: mods, prize: config.prize || null }, errors: errors };
 }
 
 export function initialState(board, config) {
   return {
     v: 1,
-    phase: 'lobby', // lobby | board | mod | question | answer | final | end
+    phase: 'lobby', // lobby | board | mod | question | answer | final | awards | end
     round: 0,
     maxPlayers: Math.min(MAX_PLAYERS_LIMIT, Number(config.maxPlayers) || MAX_PLAYERS_LIMIT),
     autoOpen: !!config.autoOpen,
@@ -102,6 +102,8 @@ export function initialState(board, config) {
     showQr: false,
     mod: null, // активный модификатор (phase === 'mod')
     effects: { hint: [], wrong: [] },
+    stats: { correct: {}, wrong: {}, dice: {} },
+    awards: null,
   };
 }
 
@@ -207,4 +209,54 @@ export function answering(room) {
   const c = s.current;
   if (c && c.secretFor) return { player: c.secretFor, name: c.secretName || '', secret: true };
   return null;
+}
+
+// ---------- Статистика и награды после игры ----------
+// state.stats = { correct: {id: n}, wrong: {id: n}, dice: {id: n} } — копится по ходу игры.
+// state.preFinal = { id: score } — счёт на момент старта финала (для «Олигарха»).
+export function bumpStat(st, kind, id) {
+  if (!id) return;
+  st.stats = st.stats || { correct: {}, wrong: {}, dice: {} };
+  const m = st.stats[kind] || (st.stats[kind] = {});
+  m[id] = (m[id] || 0) + 1;
+}
+
+export function plural(n, one, few, many) {
+  const m10 = Math.abs(n) % 10; const m100 = Math.abs(n) % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return few;
+  return many;
+}
+
+export const AWARDS = [
+  { key: 'brain', icon: '🧠', title: 'Мегамозг', desc: 'больше всех правильных ответов', unit: (n) => n + ' ' + plural(n, 'правильный ответ', 'правильных ответа', 'правильных ответов') },
+  { key: 'try', icon: '💪', title: 'Старательный', desc: 'больше всех неправильных ответов', unit: (n) => n + ' ' + plural(n, 'неправильный ответ', 'неправильных ответа', 'неправильных ответов') },
+  { key: 'gamble', icon: '🎲', title: 'Гемблинг бой', desc: 'больше всех побед в кубиках', unit: (n) => n + ' ' + plural(n, 'победа', 'победы', 'побед') + ' в кубиках' },
+  { key: 'rich', icon: '💰', title: 'Олигарх', desc: 'больше всех очков до финала', unit: (n) => fmtNum(n) + ' ' + plural(n, 'очко', 'очка', 'очков') },
+];
+
+function fmtNum(n) {
+  const v = Number(n) || 0;
+  return (v < 0 ? '−' : '') + String(Math.abs(v)).replace(/\B(?=(\d{3})+(?!\d))/g, '\u2009');
+}
+
+// Снимок наград: [{ key, value, text, winners: [{id, name}] }] + победитель по очкам.
+export function computeAwards(state, players) {
+  const st = state.stats || {};
+  const best = (map, allowZero) => {
+    let max = null;
+    players.forEach((p) => { const v = map[p.id] || 0; if (max === null || v > max) max = v; });
+    if (max === null || (!allowZero && max <= 0)) return { value: 0, winners: [] };
+    return { value: max, winners: players.filter((p) => (map[p.id] || 0) === max).map((p) => ({ id: p.id, name: p.name })) };
+  };
+  const scores = {};
+  players.forEach((p) => { scores[p.id] = p.score; });
+  const pre = state.preFinal || scores;
+  const maps = { brain: st.correct || {}, try: st.wrong || {}, gamble: st.dice || {}, rich: pre };
+  const list = AWARDS.map((a) => {
+    const r = best(maps[a.key], a.key === 'rich');
+    return { key: a.key, value: r.value, text: r.winners.length ? a.unit(r.value) : '', winners: r.winners };
+  });
+  const top = best(scores, true);
+  return { list: list, top: { value: top.value, text: top.winners.length ? fmtNum(top.value) + ' ' + plural(top.value, 'очко', 'очка', 'очков') : '', winners: top.winners } };
 }

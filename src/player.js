@@ -1,5 +1,5 @@
 import { $, $all, esc, nl2br, fmtScore, toast, errMsg, setUrlParams, confirmModal } from './util.js';
-import { currentBuzz, banTurn, playerName, diceValues, MODIFIERS, hasEffect } from './game.js';
+import { currentBuzz, banTurn, playerName, diceValues, MODIFIERS, hasEffect, AWARDS } from './game.js';
 import { dieHtml } from './dice.js';
 
 const NAME_KEY = 'sovyak-player-name';
@@ -123,6 +123,17 @@ PlayerScreen.prototype.view = function (s, me) {
     const M = MODIFIERS[s.mod.type] || { icon: '✨', name: '' };
     return { key: 'mod-' + s.mod.ts + '-' + (s.mod.result || ''), html: '<div class="p-msg p-mod"><div class="p-modword">МОДИФИКАТОР</div><div class="p-big">' + M.icon + ' ' + esc(M.name) + '</div>' +
       (s.mod.result ? '<p>' + esc(s.mod.result) + '</p>' : '<p class="muted">Смотрите на экран</p>') + '</div>' };
+  }
+  if (s.phase === 'awards' && s.awards) {
+    const aw = s.awards;
+    const mine = [];
+    AWARDS.forEach((a, i) => {
+      const r = aw.list[i];
+      if ((i < aw.step || aw.step >= 4) && r && r.winners.some((w) => w.id === this.me)) mine.push(a.icon + ' ' + a.title);
+    });
+    if (aw.step >= 4 && aw.top.winners.some((w) => w.id === this.me)) mine.unshift('🏆 Победитель игры');
+    return { key: 'aw-' + aw.step + '-' + mine.join(','), html: '<div class="p-msg"><div class="p-big">🏅 Награды</div>' +
+      (mine.length ? '<p>Ваши титулы:</p><div class="p-titles">' + mine.map((t) => '<div class="p-title">' + esc(t) + '</div>').join('') + '</div>' : '<p class="muted">Смотрите на экран</p>') + '</div>' };
   }
   if (s.phase === 'question') return this.buzzView(s);
   if (s.phase === 'answer') return { key: 'answer', html: '<div class="p-msg"><div class="p-big">Ответ на экране</div></div>' };

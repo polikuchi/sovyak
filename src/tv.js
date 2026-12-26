@@ -1,7 +1,7 @@
 import { $, esc, nl2br, fmtScore, qrSvg, inviteUrl, setUrlParams, toast, errMsg } from './util.js';
 import { playSound, unlockAudio } from './sounds.js';
 import { StageMedia, hasMedia } from './media.js';
-import { banTurn, playerName, diceValues, MODIFIERS, hasEffect, answering } from './game.js';
+import { banTurn, playerName, diceValues, MODIFIERS, hasEffect, answering, AWARDS } from './game.js';
 import { dieHtml } from './dice.js';
 
 // Экран для телевизора.
@@ -80,6 +80,7 @@ function TVScreen(api, root, code) {
     '<div class="tv-buzz" id="tv-buzz"></div>' +
     '<div class="tv-qr-corner" id="tv-qr"></div>' +
     '<div class="tv-dice" id="tv-dice"><div class="dice-title" id="dice-title"></div><div class="dice-row" id="dice-row"></div></div>' +
+    '<div class="tv-fw" id="tv-fw"></div>' +
     '<div class="tv-flash" id="tv-flash"></div>' +
     '<div class="tv-intro" id="tv-intro"></div>' +
     '<div class="tv-offline" id="tv-offline">Нет связи с сервером…</div>' +
@@ -87,7 +88,7 @@ function TVScreen(api, root, code) {
   this.el = {
     top: $('#tv-top'), stage: $('#tv-stage'), buzz: $('#tv-buzz'), qr: $('#tv-qr'),
     flash: $('#tv-flash'), intro: $('#tv-intro'), offline: $('#tv-offline'),
-    dice: $('#tv-dice'), diceTitle: $('#dice-title'), diceRow: $('#dice-row'),
+    dice: $('#tv-dice'), diceTitle: $('#dice-title'), diceRow: $('#dice-row'), fw: $('#tv-fw'),
   };
   const self = this;
   document.addEventListener('keydown', (e) => {
@@ -264,6 +265,36 @@ TVScreen.prototype.render = function () {
     if (inner) inner.innerHTML = v.html; else this.el.stage.innerHTML = '<div class="stage-inner">' + v.html + '</div>';
   }
   this.updateTimer(s);
+  this.fireworks(!!v.fireworks);
+};
+
+// Салют: лёгкие CSS-вспышки (без canvas — чтобы тянули и старые ТВ).
+TVScreen.prototype.fireworks = function (on) {
+  const self = this;
+  if (!on) {
+    if (this._fwInt) { clearInterval(this._fwInt); this._fwInt = null; }
+    return;
+  }
+  if (this._fwInt) return;
+  const colors = ['#f59e0b', '#fde047', '#22c55e', '#38bdf8', '#f472b6', '#a78bfa', '#fb7185', '#2ee6b8'];
+  const burst = () => {
+    const box = self.el.fw;
+    if (box.children.length > 6) return;
+    const b = document.createElement('div');
+    b.className = 'fw';
+    b.style.left = (10 + Math.random() * 80) + '%';
+    b.style.top = (15 + Math.random() * 50) + '%';
+    const c = colors[Math.floor(Math.random() * colors.length)];
+    let h = '';
+    for (let i = 0; i < 16; i++) h += '<i style="transform:rotate(' + (i * 22.5) + 'deg)"><b style="background:' + c + ';box-shadow:0 0 1vh ' + c + '"></b><b class="s" style="background:#fff"></b></i>';
+    h += '<span class="fw-core" style="background:' + c + '"></span>';
+    b.innerHTML = h;
+    box.appendChild(b);
+    playSound('boom');
+    setTimeout(() => { if (b.parentNode) b.parentNode.removeChild(b); }, 1400);
+  };
+  burst();
+  this._fwInt = setInterval(burst, 650);
 };
 
 TVScreen.prototype.view = function (s) {
@@ -280,6 +311,7 @@ TVScreen.prototype.view = function (s) {
     return { key: 'a-' + c.r + '-' + c.t + '-' + c.c + '-' + (c.openedAt || ''), html: this.questionHtml(c, true), media: hasMedia(c.answerMedia) ? c.answerMedia : null };
   }
   if (phase === 'final' && s.final) return this.finalView(s);
+  if (phase === 'awards' && s.awards) return this.awardsView(s.awards);
   if (phase === 'end') return { key: 'end', html: this.endHtml() };
   return { key: 'empty', html: '<div class="tv-center"><div class="logo-big">СОВЯК</div></div>' };
 };
@@ -431,6 +463,66 @@ TVScreen.prototype.finalView = function (s) {
   }
   return { key: 'f-x', html: '<div class="tv-center"><div class="final-title">ФИНАЛ</div></div>' };
 };
+
+// ---------- Награды и сундук ----------
+TVScreen.prototype.awardsView = function (aw) {
+  const names = (w) => (w && w.length ? w.map((x) => esc(x.name)).join(', ') : 'никто');
+  if (aw.step < 4) {
+    const a = AWARDS[aw.step];
+    const r = aw.list[aw.step] || {};
+    return { key: 'aw-' + aw.ts + '-' + aw.step, html: '<div class="tv-award"><div class="aw-head">НАГРАДЫ · ' + (aw.step + 1) + ' из 4</div>' +
+      '<div class="aw-icon">' + a.icon + '</div><div class="aw-title">' + esc(a.title) + '</div><div class="aw-desc">' + esc(a.desc) + '</div>' +
+      '<div class="aw-winner' + (r.winners && r.winners.length ? '' : ' none') + '">' + names(r.winners) + '</div>' +
+      (r.text ? '<div class="aw-value">' + esc(r.text) + '</div>' : '') + '</div>' };
+  }
+  if (aw.step === 4) {
+    let html = '<div class="tv-awards-all"><div class="final-title sm">ПОБЕДИТЕЛИ</div><div class="aw-grid">';
+    html += '<div class="aw-cell main"><div class="aw-cicon">🏆</div><div class="aw-ctitle">Победитель игры</div><div class="aw-cname">' + names(aw.top.winners) + '</div><div class="aw-cval">' + esc(aw.top.text || '') + '</div></div>';
+    AWARDS.forEach((a, i) => {
+      const r = aw.list[i] || {};
+      html += '<div class="aw-cell" style="animation-delay:' + (0.3 + i * 0.25) + 's"><div class="aw-cicon">' + a.icon + '</div><div class="aw-ctitle">' + esc(a.title) + '</div><div class="aw-cname">' + names(r.winners) + '</div><div class="aw-cval">' + esc(r.text || '') + '</div></div>';
+    });
+    html += '</div></div>';
+    return { key: 'aw-all-' + aw.ts, html: html, fireworks: true };
+  }
+  const st = aw.chest || 'closed';
+  const prize = aw.prize;
+  let html = '<div class="tv-chest st-' + st + '"><div class="chest-rays"></div><div class="chest-wrap">' + chestSvg(st === 'open') + '</div>';
+  if (st === 'open') {
+    html += '<div class="prize-pop">' + (prize && hasMedia(prize.media) ? '<div class="media-slot"></div>' : '<div class="prize-emoji">🎁</div>') +
+      '<div class="prize-title">' + esc((prize && prize.title) || 'Главный приз!') + '</div>' +
+      (aw.top.winners.length ? '<div class="prize-who">Победитель: ' + names(aw.top.winners) + '</div>' : '') + '</div>';
+  } else {
+    html += '<div class="chest-label">' + (st === 'opening' ? 'Открываем…' : 'Главный приз') + '</div>';
+  }
+  html += '</div>';
+  return { key: 'aw-chest-' + aw.ts + '-' + st, html: html, media: st === 'open' && prize && hasMedia(prize.media) ? prize.media : null, fireworks: st === 'open' };
+};
+
+function chestSvg(open) {
+  const g = '<defs><linearGradient id="cw" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9a5420"/><stop offset="1" stop-color="#5a2c0c"/></linearGradient>' +
+    '<linearGradient id="cg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fde68a"/><stop offset=".5" stop-color="#f59e0b"/><stop offset="1" stop-color="#b45309"/></linearGradient>' +
+    '<radialGradient id="cl" cx="50%" cy="100%" r="70%"><stop offset="0" stop-color="#fffbe6"/><stop offset=".4" stop-color="#fde047" stop-opacity=".9"/><stop offset="1" stop-color="#f59e0b" stop-opacity="0"/></radialGradient>' +
+    '<clipPath id="lidc"><path d="M25 84 L25 62 Q25 30 100 30 Q175 30 175 62 L175 84 Z"/></clipPath></defs>';
+  const base = '<rect x="25" y="82" width="150" height="72" rx="6" fill="url(#cw)" stroke="#3b1a06" stroke-width="2"/>' +
+    '<path d="M27 108 H173 M27 131 H173" stroke="#3b1a06" stroke-opacity=".45" stroke-width="1.5"/>' +
+    '<rect x="44" y="82" width="13" height="72" fill="url(#cg)"/><rect x="143" y="82" width="13" height="72" fill="url(#cg)"/>' +
+    '<rect x="21" y="148" width="158" height="10" rx="3" fill="url(#cg)"/>';
+  const lock = '<rect x="87" y="78" width="26" height="30" rx="4" fill="url(#cg)" stroke="#92400e" stroke-width="1.5"/>' +
+    '<circle cx="100" cy="90" r="4" fill="#3b1a06"/><rect x="98.3" y="91" width="3.4" height="9" rx="1.5" fill="#3b1a06"/>';
+  let lid;
+  if (open) {
+    lid = '<path d="M30 82 L44 14 L156 14 L170 82 Z" fill="#2a1405" stroke="#3b1a06" stroke-width="2"/>' +
+      '<path d="M44 14 L156 14" stroke="url(#cg)" stroke-width="6" stroke-linecap="round"/>' +
+      '<ellipse cx="100" cy="84" rx="78" ry="40" fill="url(#cl)"/>';
+  } else {
+    lid = '<path d="M25 84 L25 62 Q25 30 100 30 Q175 30 175 62 L175 84 Z" fill="url(#cw)" stroke="#3b1a06" stroke-width="2"/>' +
+      '<g clip-path="url(#lidc)"><rect x="44" y="20" width="13" height="70" fill="url(#cg)"/><rect x="143" y="20" width="13" height="70" fill="url(#cg)"/></g>' +
+      '<path d="M40 50 Q100 38 160 50" stroke="#fff" stroke-opacity=".18" stroke-width="3" fill="none"/>' +
+      '<rect x="21" y="78" width="158" height="9" rx="3" fill="url(#cg)"/>';
+  }
+  return '<svg class="chest" viewBox="0 0 200 165" xmlns="http://www.w3.org/2000/svg">' + g + (open ? lid + base : base + lid) + lock + '</svg>';
+}
 
 TVScreen.prototype.updateTimer = function (s) {
   const f = s.final;

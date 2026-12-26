@@ -5,7 +5,7 @@ import {
 import { MEDIA_TYPES, hasMedia, previewHtml, mediaLabel, parseYouTube } from './media.js';
 import {
   defaultConfig, roundValues, buildBoard, initialState, roundDone, cellsLeft, currentBuzz, banTurn,
-  playerName, MAX_PLAYERS_LIMIT, placementLabels, diceValues, diceOutcome, MODIFIERS, MOD_ORDER, modKey, hasEffect, answering,
+  playerName, MAX_PLAYERS_LIMIT, placementLabels, diceValues, diceOutcome, MODIFIERS, MOD_ORDER, modKey, hasEffect, answering, AWARDS, computeAwards, bumpStat,
 } from './game.js';
 import Sortable from 'sortablejs';
 
@@ -216,6 +216,7 @@ AdminApp.prototype.gameHtml = function () {
     '<button class="btn btn-ghost btn-sm" data-act="qr">QR</button>' +
     '<button class="btn btn-sm ' + (s.showQr ? 'btn-gold' : 'btn-ghost') + '" data-act="toggleQr">QR на ТВ: ' + (s.showQr ? 'вкл' : 'выкл') + '</button>' +
     '<button class="btn btn-sm btn-ghost" data-act="diceStart">🎲 Кубик</button>' +
+    '<button class="btn btn-sm ' + (this.board && this.board.prize && hasMedia(this.board.prize.media) ? 'btn-ghost' : 'btn-red-ghost') + '" data-act="prize">🎁 Приз' + (this.board && this.board.prize && hasMedia(this.board.prize.media) ? '' : ' (не загружен)') + '</button>' +
     '<button class="btn btn-sm btn-red-ghost" data-act="endRoom">Удалить игру</button>' +
     '</div></div>';
   html += '<div class="a-cols"><div class="card control">' + this.controlHtml(s) + '</div>' +
@@ -323,11 +324,12 @@ AdminApp.prototype.processDice = function () {
       const txt = playerName(this.players, win) + ' забирает ' + fmtScore(bt.amount) + ' · ' + playerName(this.players, loser) + ' −' + fmtScore(bt.amount);
       this.mutate((st) => {
         st.dice.open = false; st.dice.winner = win; st.dice.tie = null; st.dice.battle.applied = true;
+        bumpStat(st, 'dice', win);
         if (st.mod && st.phase === 'mod') st.mod.result = txt;
       });
       return;
     }
-    this.mutate((st) => { st.dice.open = false; st.dice.winner = win; st.dice.tie = null; });
+    this.mutate((st) => { st.dice.open = false; st.dice.winner = win; st.dice.tie = null; bumpStat(st, 'dice', win); });
   } else {
     this.mutate((st) => { st.dice.open = false; st.dice.tie = out.leaders; });
     clearTimeout(this._tieT);
@@ -364,9 +366,11 @@ AdminApp.prototype.phaseControlHtml = function (s) {
       '<button class="btn btn-gold btn-xl mt" data-act="toBoard">← К табло</button>';
   }
   if (s.phase === 'final') return this.finalControlHtml(s);
+  if (s.phase === 'awards' && s.awards) return this.awardsControlHtml(s);
   if (s.phase === 'end') {
     return '<h3>Игра окончена 🏆</h3><p class="muted">На ТВ показаны итоги.</p>' +
       '<div class="row gap wrap"><button class="btn btn-ghost" data-act="backFromEnd">← Вернуться</button>' +
+      '<button class="btn btn-ghost" data-act="startAwards">🏅 Награды и сундук</button>' +
       '<button class="btn btn-gold" data-act="tab" data-tab="new">✨ Новая игра</button></div>';
   }
   return '';
@@ -379,7 +383,7 @@ AdminApp.prototype.roundTabsHtml = function (s) {
     html += '<button class="' + (i === s.round && s.phase !== 'final' ? 'active' : '') + '" data-act="goRound" data-i="' + i + '">' + esc(r.name) + '<small>' + (left ? left + ' ост.' : '✓') + '</small></button>';
   });
   html += '<button class="' + (s.phase === 'final' ? 'active' : '') + '" data-act="startFinal">Финал</button>';
-  html += '<button data-act="finish">Итоги</button></div>';
+  html += '<button data-act="startAwards">Награды</button><button data-act="finish">Итоги</button></div>';
   return html;
 };
 
@@ -549,7 +553,8 @@ AdminApp.prototype.finalControlHtml = function (s) {
           '<button class="btn btn-sm btn-green" data-act="markFinal" data-id="' + id + '" data-ok="1">✓</button>' : '') + '</div></div>';
     });
     html += '</div><div class="row gap wrap mt"><button class="btn btn-ghost" data-act="showFinalA">Показать правильный ответ</button>' +
-      '<button class="btn btn-gold grow" data-act="finish">🏆 Итоги</button></div>';
+      '<button class="btn btn-gold grow" data-act="startAwards">🏅 Награды и сундук →</button>' +
+      '<button class="btn btn-ghost" data-act="finish">🏆 Сразу итоги</button></div>';
     if (f.stage === 'answerShown') html += this.mediaCtrlHtml(fq && fq.answerMedia);
   }
   return html;
@@ -607,8 +612,16 @@ AdminApp.prototype.onClick = async function (e) {
     case 'closeBuzzer': return this.mutate((st) => { st.buzzer.open = false; });
     case 'correct': return this.markCorrect();
     case 'wrong': return this.markWrong();
-    case 'invGood': return this.judgeAndLock(1, 'green');
-    case 'invBad': return this.judgeAndLock(-1, 'red');
+    case 'invGood': return this.judgeAndLock(1, 'green', 'wrong');
+    case 'invBad': return this.judgeAndLock(-1, 'red', 'correct');
+    // ----- награды и сундук -----
+    case 'startAwards': return this.startAwards();
+    case 'awStep': return this.mutate((st) => { st.awards.step = Math.max(0, Math.min(5, st.awards.step + Number(d('d')))); st.awards.chest = null; st.sfx = { type: 'reveal', ts: ts() }; });
+    case 'openChest': return this.openChest();
+    case 'awBack': return this.mutate((st) => { st.phase = st.awards.from || 'final'; });
+    case 'toPodium': return this.mutate((st) => { st.prevPhase = 'awards'; st.phase = 'end'; });
+    case 'prize': return this.prizeModal('room');
+    case 'prizeCfg': return this.prizeModal('config');
     // ----- модификаторы -----
     case 'modMode': this.modMode = !this.modMode; return this.render();
     case 'modRound': this.modRound = Number(d('i')); return this.render();
@@ -717,6 +730,7 @@ AdminApp.prototype.onClick = async function (e) {
       return this.mutate((st) => {
         st.final.results = st.final.results || {};
         st.final.results[id] = ok;
+        bumpStat(st, ok ? 'correct' : 'wrong', id);
         st.final.stage = 'answers';
         st.final.revealCur = { id: id, answer: e4.answer || '', bet: e4.bet || 0, result: ok };
         st.flash = { color: ok ? 'green' : 'red', ts: ts() };
@@ -805,19 +819,19 @@ AdminApp.prototype.markCorrect = function () {
   if (!b) return;
   this.addScore(b.player, s.current.value);
   const self = this;
-  this.mutate((st) => { st.flash = { color: 'green', ts: ts() }; st.chooser = b.player; st.buzzer.open = false; });
+  this.mutate((st) => { st.flash = { color: 'green', ts: ts() }; st.chooser = b.player; st.buzzer.open = false; bumpStat(st, 'correct', b.player); });
   // Через секунду после зелёной вспышки — слайд с ответом.
   setTimeout(() => self.revealAnswer(b.player), 1100);
 };
 
 AdminApp.prototype.markWrong = function () {
-  return this.judgeAndLock(-1, 'red');
+  return this.judgeAndLock(-1, 'red', 'wrong');
 };
 
 // Ответ засчитан (sign = +1/−1 от стоимости), ячейка не закрывается: игрок блокируется,
 // кнопки снова открываются остальным. После «вопроса с секретом» кнопки остальным
 // ведущий открывает сам.
-AdminApp.prototype.judgeAndLock = function (sign, color) {
+AdminApp.prototype.judgeAndLock = function (sign, color, kind) {
   const s = this.room.state;
   const b = answering(this.room);
   if (!b) return;
@@ -825,6 +839,7 @@ AdminApp.prototype.judgeAndLock = function (sign, color) {
   const ids = this.players.map((p) => p.id);
   this.mutate((st) => {
     st.flash = { color: color, ts: ts() };
+    bumpStat(st, kind, b.player);
     if (b.secret) {
       st.current.secretFor = null;
       st.buzzer.locked = [b.player];
@@ -871,8 +886,11 @@ AdminApp.prototype.startFinal = async function () {
   } catch (e) { return toast(errMsg(e), 'error'); }
   this.entries = [];
   this.room.bans = [];
+  const pre = {};
+  this.players.forEach((p) => { pre[p.id] = p.score; });
   return this.mutate((st) => {
     st.phase = 'final';
+    st.preFinal = pre;
     st.current = null;
     st.buzzer.open = false;
     st.final = {
@@ -1242,6 +1260,10 @@ AdminApp.prototype.newGameHtml = function () {
     '<label class="small">Максимум игроков <input class="input input-sm" id="cfg-max" type="number" min="1" max="' + MAX_PLAYERS_LIMIT + '" value="' + cfg.maxPlayers + '"></label>' +
     '<label class="row gap small mt"><input type="checkbox" id="cfg-auto"' + (cfg.autoOpen ? ' checked' : '') + '> Открывать кнопки сразу вместе с вопросом (иначе — отдельной кнопкой, когда дочитаете)</label>' +
     '<label class="row gap small mt"><input type="checkbox" id="cfg-shuffle"' + (cfg.shuffle ? ' checked' : '') + '> Перемешивать вопросы случайно (иначе — по порядку в теме)</label></div>';
+  const pz = cfg.prize && hasMedia(cfg.prize.media);
+  html += '<div class="card mt"><h3>🎁 Главный приз</h3><p class="muted small">Картинка (или видео), которая выскочит из сундука в самом конце игры. Её можно поменять и потом, кнопкой «🎁 Приз» во вкладке «Игра».</p>' +
+    '<div class="row gap wrap">' + (pz ? '<span class="tag ok">загружен: ' + esc(cfg.prize.title || mediaLabel(cfg.prize.media)) + '</span>' : '<span class="muted small">не выбран</span>') +
+    '<button class="btn btn-ghost btn-sm" data-act="prizeCfg">' + (pz ? 'Изменить' : 'Загрузить приз') + '</button></div></div>';
   if (this.code) html += '<p class="notice mt">Сейчас есть активная игра <b>' + esc(this.code) + '</b>. Новая игра её заменит.</p>';
   html += '<button class="btn btn-gold btn-xl mt" id="create-game">🎲 Собрать игру</button>';
   return html;
@@ -1543,6 +1565,93 @@ AdminApp.prototype.modBattle = function () {
     st.mod.done = true;
     st.mod.result = 'Баттл: ' + b.name + ' ⚔ ' + a.name + ' — на кону ' + fmtScore(amount);
   });
+};
+
+
+// =====================================================================
+//  Награды после игры и сундук с призом
+// =====================================================================
+AdminApp.prototype.prizeModal = function (target) {
+  const self = this;
+  const cur = target === 'room' ? (this.board && this.board.prize) || {} : this.config.prize || {};
+  const m = openModal('<div class="row between"><h3>🎁 Главный приз</h3><button class="btn btn-ghost btn-sm" data-close>✕</button></div>' +
+    '<label class="field-label">Подпись (необязательно)</label><input id="pz-title" class="input" maxlength="80" placeholder="Например: Сертификат в кино" value="' + esc(cur.title || '') + '">' +
+    '<label class="field-label">Картинка, GIF или видео</label><div id="pz-media"></div>' +
+    '<div class="row gap mt">' + (cur.media ? '<button class="btn btn-red-ghost" id="pz-del">Убрать</button>' : '') + '<button class="btn btn-gold grow" id="pz-save">Сохранить</button></div>',
+    { wide: true });
+  const mf = new MediaField($('#pz-media', m.el), cur.media || { type: 'image' }, this.api);
+  const save = (prize) => {
+    if (target === 'room') {
+      if (!this.board) return;
+      self.board.prize = prize;
+      self.saveMods();
+    } else {
+      self.config.prize = prize;
+      self.saveConfig();
+    }
+    m.close();
+    self.render();
+    toast('Сохранено', 'ok');
+  };
+  $('#pz-save', m.el).onclick = () => {
+    if (mf.busy) return toast('Дождитесь окончания загрузки файла', 'error');
+    const media = mf.value();
+    if (!hasMedia(media)) return toast('Добавьте картинку или ссылку', 'error');
+    save({ title: $('#pz-title', m.el).value.trim(), media: media });
+  };
+  const del = $('#pz-del', m.el);
+  if (del) del.onclick = () => save(null);
+};
+
+AdminApp.prototype.startAwards = function () {
+  const s = this.room.state;
+  if (!this.players.length) return toast('Нет игроков', 'error');
+  const res = computeAwards(s, this.players);
+  return this.mutate((st) => {
+    st.awards = { step: 0, list: res.list, top: res.top, chest: null, prize: null, from: st.phase === 'awards' ? (st.awards && st.awards.from) : st.phase, ts: ts() };
+    st.phase = 'awards';
+    st.current = null;
+    st.buzzer.open = false;
+    st.dice = null;
+    st.sfx = { type: 'reveal', ts: ts() };
+  });
+};
+
+AdminApp.prototype.openChest = function () {
+  const self = this;
+  const aw = this.room.state.awards;
+  if (!aw || aw.chest) return;
+  const prize = (this.board && this.board.prize) || null;
+  const id = aw.ts;
+  this.mutate((st) => { st.awards.chest = 'opening'; st.sfx = { type: 'chest', ts: ts() }; });
+  setTimeout(() => {
+    const cur = self.room && self.room.state.awards;
+    if (!cur || cur.ts !== id || cur.chest !== 'opening') return;
+    self.mutate((st) => { st.awards.chest = 'open'; st.awards.prize = prize; st.sfx = { type: 'win', ts: ts() }; });
+  }, 2800);
+};
+
+AdminApp.prototype.awardsControlHtml = function (s) {
+  const aw = s.awards;
+  const names = (w) => (w && w.length ? w.map((x) => esc(x.name)).join(', ') : '—');
+  let html = '<h3>🏅 Награды</h3><div class="flist">';
+  AWARDS.forEach((a, i) => {
+    const r = aw.list[i] || {};
+    html += '<div class="frow' + (i < aw.step ? ' done' : '') + (i === aw.step ? ' cur' : '') + '"><span>' + a.icon + ' ' + esc(a.title) + '</span><b>' + names(r.winners) + '</b><span class="muted small">' + esc(r.text || 'никого') + '</span></div>';
+  });
+  html += '<div class="frow' + (aw.step === 4 ? ' cur' : '') + '"><span>🏆 Общий экран</span><b>' + names(aw.top.winners) + '</b><span class="muted small">победитель по очкам</span></div>';
+  html += '<div class="frow' + (aw.step === 5 ? ' cur' : '') + '"><span>🎁 Сундук с призом</span><b>' + (this.board && this.board.prize ? esc(this.board.prize.title || 'загружен') : '<span class="bad-text">приз не загружен</span>') + '</b></div></div>';
+  const nextLabel = aw.step < 3 ? 'Следующая награда →' : aw.step === 3 ? 'Общий экран с салютом →' : 'Показать сундук →';
+  html += '<div class="row gap wrap mt">';
+  if (aw.step > 0) html += '<button class="btn btn-ghost" data-act="awStep" data-d="-1">← Назад</button>';
+  if (aw.step < 5) html += '<button class="btn btn-gold btn-xl grow" data-act="awStep" data-d="1">' + nextLabel + '</button>';
+  else if (!aw.chest) html += '<button class="btn btn-gold btn-xl grow" data-act="openChest">🎁 Открыть сундук</button>';
+  else if (aw.chest === 'opening') html += '<div class="buzz-wait grow">Сундук открывается…</div>';
+  else html += '<button class="btn btn-gold btn-xl grow" data-act="toPodium">🏆 Пьедестал</button>';
+  html += '</div><div class="row gap wrap mt"><button class="btn btn-ghost btn-sm" data-act="startAwards">⟲ Пересчитать награды</button>' +
+    '<button class="btn btn-ghost btn-sm" data-act="prize">🎁 Изменить приз</button>' +
+    '<button class="btn btn-ghost btn-sm" data-act="awBack">← Вернуться в игру</button></div>';
+  return html;
 };
 
 // Импорт и шаг счёта — через делегирование change.

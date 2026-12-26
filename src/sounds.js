@@ -95,6 +95,14 @@ export function playSound(type) {
         [880, 740, 988, 1318].forEach((f, i) => tone(c, { type: 'square', f: f, d: 0.12, v: 0.1, delay: 0.7 + i * 0.1 }));
         tone(c, { type: 'triangle', f: 1760, d: 0.6, v: 0.12, delay: 1.1 });
         break;
+      case 'boom':
+        tone(c, { type: 'sine', f: 140, f2: 40, d: 0.45, v: 0.14 });
+        for (let i = 0; i < 5; i++) tone(c, { type: 'square', f: 1800 + Math.random() * 2400, d: 0.03, v: 0.03, delay: 0.12 + i * 0.05 + Math.random() * 0.04 });
+        break;
+      case 'chest':
+        for (let i = 0; i < 14; i++) tone(c, { type: 'square', f: 90 + Math.random() * 80, d: 0.06, v: 0.12, delay: i * 0.17 });
+        tone(c, { type: 'sine', f: 200, f2: 1200, d: 2.6, v: 0.08, lin: true });
+        break;
       case 'tick':
         tone(c, { type: 'square', f: 1000, d: 0.05, v: 0.08 });
         break;
