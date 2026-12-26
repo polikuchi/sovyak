@@ -70,7 +70,12 @@ export function buildBoard(config, packs) {
     return { packId: pid, title: pack.title, q: res.picked[0] ? clone(res.picked[0]) : null };
   }).filter(Boolean);
 
-  return { board: { rounds: rounds, final: final }, errors: errors };
+  // Модификаторы, заданные у вопросов в редакторе тем, сразу встают на свои ячейки.
+  const mods = {};
+  rounds.forEach((r, ri) => r.topics.forEach((t, ti) => t.cells.forEach((c, ci) => {
+    if (c.q && c.q.mod && MODIFIERS[c.q.mod]) mods[modKey(ri, ti, ci)] = { type: c.q.mod };
+  })));
+  return { board: { rounds: rounds, final: final, mods: mods }, errors: errors };
 }
 
 export function initialState(board, config) {

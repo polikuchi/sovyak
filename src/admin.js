@@ -28,7 +28,7 @@ function AdminApp(api, root) {
   this.players = [];
   this.entries = [];
   this.rev = 0;
-  this.scoreStep = 100;
+  this.scoreStep = Number(localStorage.getItem('sovyak-score-step')) || 100;
   this.editingPackId = null;
   this.config = loadConfig();
   this.boot();
@@ -224,10 +224,12 @@ AdminApp.prototype.gameHtml = function () {
 };
 
 AdminApp.prototype.playersHtml = function (s) {
-  const steps = [50, 100, 200, 300, 500, 1000];
+  const steps = [50, 100, 200, 300, 500, 1000, 2000];
+  if (steps.indexOf(this.scoreStep) < 0) steps.push(this.scoreStep);
+  steps.sort((x, y) => x - y);
   let html = '<div class="row between"><h3>Игроки (' + this.players.length + '/' + (s.maxPlayers || 10) + ')</h3>' +
     '<label class="small muted">шаг <select id="score-step" data-act-change="step">' +
-    steps.map((v) => '<option' + (v === this.scoreStep ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label></div>';
+    steps.map((v) => '<option value="' + v + '"' + (v === this.scoreStep ? ' selected' : '') + '>' + v + '</option>').join('') + '<option value="custom">своё…</option></select></label></div>';
   if (!this.players.length) return html + '<p class="muted">Пока никого. Пусть игроки сканируют QR на ТВ или откроют ссылку.</p>';
   const buzz = s.phase === 'question' ? answering(this.room) : null;
   const locked = (s.buzzer && s.buzzer.locked) || [];
@@ -238,6 +240,7 @@ AdminApp.prototype.playersHtml = function (s) {
       '<button class="pscore" data-act="editScore" data-id="' + p.id + '" title="Изменить счёт">' + fmtScore(p.score) + '</button>' +
       '<button class="btn btn-sm btn-ghost" data-act="score" data-id="' + p.id + '" data-d="-1">−</button>' +
       '<button class="btn btn-sm btn-ghost" data-act="score" data-id="' + p.id + '" data-d="1">+</button>' +
+      '<button class="btn btn-sm btn-ghost" data-act="scoreDialog" data-id="' + p.id + '" title="Добавить или отнять любое число">±</button>' +
       '<button class="btn btn-sm btn-ghost" data-act="menuPlayer" data-id="' + p.id + '">⋯</button></div>';
   });
   return html + '</div>';
@@ -347,7 +350,8 @@ AdminApp.prototype.retie = function (key) {
 AdminApp.prototype.phaseControlHtml = function (s) {
   if (s.phase === 'lobby') {
     return '<h3>Лобби</h3><p class="muted">На ТВ показан QR-код. Когда все подключатся — начинайте.</p>' +
-      '<button class="btn btn-gold btn-xl" data-act="startGame">▶ Начать игру</button>';
+      '<button class="btn btn-gold btn-xl" data-act="startGame">▶ Начать игру</button>' +
+      '<hr class="sep">' + this.lobbyModsHtml(s);
   }
   if (s.phase === 'board') return this.boardControlHtml(s);
   if (s.phase === 'mod' && s.mod) return this.modControlHtml(s);
@@ -379,6 +383,39 @@ AdminApp.prototype.roundTabsHtml = function (s) {
   return html;
 };
 
+// Заранее, пока игра в лобби: расстановка модификаторов по всем раундам.
+AdminApp.prototype.lobbyModsHtml = function (s) {
+  const ri = Math.min(this.modRound || 0, s.rounds.length - 1);
+  let html = '<h3>✨ Модификаторы</h3><p class="muted small">Нажмите на ячейку, чтобы спрятать в ней модификатор. На ТВ и у игроков их не видно. ' +
+    'Модификаторы из редактора тем уже стоят на своих ячейках.</p><div class="round-tabs">';
+  s.rounds.forEach((r, i) => {
+    html += '<button class="' + (i === ri ? 'active' : '') + '" data-act="modRound" data-i="' + i + '">' + esc(r.name) + '<small>' + this.modCount(i) + ' мод.</small></button>';
+  });
+  html += '</div>' + this.gridHtml(s, ri, true);
+  return html;
+};
+
+AdminApp.prototype.modCount = function (ri) {
+  const m = (this.board && this.board.mods) || {};
+  return Object.keys(m).filter((k) => k.split(':')[0] === String(ri)).length;
+};
+
+AdminApp.prototype.gridHtml = function (s, ri, modMode) {
+  const r = s.rounds[ri];
+  let html = '<div class="a-board' + (modMode ? ' mod-mode' : '') + '" style="--cols:' + r.values.length + '">';
+  r.topics.forEach((t, ti) => {
+    html += '<div class="a-brow"><div class="a-btopic">' + esc(t.title) + '</div>';
+    r.values.forEach((v, ci) => {
+      const played = t.played[ci];
+      const mod = this.cellMod(ri, ti, ci);
+      const mi = mod && MODIFIERS[mod.type] ? '<i class="a-mod" title="' + esc(MODIFIERS[mod.type].name) + '">' + MODIFIERS[mod.type].icon + '</i>' : '';
+      html += '<button class="a-bcell' + (played ? ' played' : '') + (mod ? ' has-mod' : '') + '" data-act="' + (modMode ? 'assignMod' : 'openCell') + '" data-r="' + ri + '" data-t="' + ti + '" data-c="' + ci + '">' + (played ? '·' : v) + mi + '</button>';
+    });
+    html += '</div>';
+  });
+  return html + '</div>';
+};
+
 AdminApp.prototype.boardControlHtml = function (s) {
   const r = s.rounds[s.round];
   let html = this.roundTabsHtml(s);
@@ -386,18 +423,7 @@ AdminApp.prototype.boardControlHtml = function (s) {
     ? '✨ <b>Режим модификаторов:</b> нажмите на ячейку, чтобы спрятать в ней модификатор или убрать его. Игроки их не видят.'
     : 'Нажмите на ячейку, чтобы открыть вопрос на ТВ.' + (s.chooser ? ' Выбирает: <b>' + esc(playerName(this.players, s.chooser)) + '</b>' : '')) + '</p>' +
     '<button class="btn btn-sm ' + (this.modMode ? 'btn-gold' : 'btn-ghost') + '" data-act="modMode">' + (this.modMode ? '✓ Готово' : '✨ Модификаторы') + '</button></div>';
-  html += '<div class="a-board' + (this.modMode ? ' mod-mode' : '') + '" style="--cols:' + r.values.length + '">';
-  r.topics.forEach((t, ti) => {
-    html += '<div class="a-brow"><div class="a-btopic">' + esc(t.title) + '</div>';
-    r.values.forEach((v, ci) => {
-      const played = t.played[ci];
-      const mod = this.cellMod(s.round, ti, ci);
-      const mi = mod && MODIFIERS[mod.type] ? '<i class="a-mod" title="' + esc(MODIFIERS[mod.type].name) + '">' + MODIFIERS[mod.type].icon + '</i>' : '';
-      html += '<button class="a-bcell' + (played ? ' played' : '') + (mod ? ' has-mod' : '') + '" data-act="openCell" data-t="' + ti + '" data-c="' + ci + '">' + (played ? '·' : v) + mi + '</button>';
-    });
-    html += '</div>';
-  });
-  html += '</div>';
+  html += this.gridHtml(s, s.round, !!this.modMode);
   if (roundDone(s, s.round)) {
     html += '<div class="notice mt">Раунд сыгран! ' + (s.round + 1 < s.rounds.length
       ? '<button class="btn btn-gold" data-act="goRound" data-i="' + (s.round + 1) + '">Дальше: ' + esc(s.rounds[s.round + 1].name) + ' →</button>'
@@ -576,9 +602,7 @@ AdminApp.prototype.onClick = async function (e) {
         st.intro = { title: st.rounds[i].name, ts: ts() };
       });
     }
-    case 'openCell':
-      if (this.modMode) return this.assignMod(s.round, Number(d('t')), Number(d('c')));
-      return this.openCell(s.round, Number(d('t')), Number(d('c')));
+    case 'openCell': return this.openCell(s.round, Number(d('t')), Number(d('c')));
     case 'openBuzzer': return this.mutate((st) => { st.buzzer.open = true; st.sfx = { type: 'open', ts: ts() }; });
     case 'closeBuzzer': return this.mutate((st) => { st.buzzer.open = false; });
     case 'correct': return this.markCorrect();
@@ -587,6 +611,9 @@ AdminApp.prototype.onClick = async function (e) {
     case 'invBad': return this.judgeAndLock(-1, 'red');
     // ----- модификаторы -----
     case 'modMode': this.modMode = !this.modMode; return this.render();
+    case 'modRound': this.modRound = Number(d('i')); return this.render();
+    case 'assignMod': return this.assignMod(Number(d('r')), Number(d('t')), Number(d('c')));
+    case 'scoreDialog': return this.scoreDialog(d('id'));
     case 'modPick': this.modSel = this.modSel || {}; this.modSel[d('k')] = d('id'); return this.render();
     case 'modAmount': {
       const k = d('k');
@@ -905,7 +932,8 @@ AdminApp.prototype.packEditorHtml = function () {
       '<div class="qtext">' + (q.text ? esc(q.text) : '<i class="muted">без текста</i>') + '</div>' +
       '<div class="qmeta">' + (hasMedia(q.media) ? '<span class="tag">' + esc(mediaLabel(q.media)) + '</span>' : '') +
       '<span class="qans">→ ' + esc(q.answer || '—') + '</span>' +
-      (hasMedia(q.answerMedia) ? '<span class="tag">ответ: ' + esc(mediaLabel(q.answerMedia)) + '</span>' : '') + '</div></div>' +
+      (hasMedia(q.answerMedia) ? '<span class="tag">ответ: ' + esc(mediaLabel(q.answerMedia)) + '</span>' : '') +
+      (q.mod && MODIFIERS[q.mod] ? '<span class="tag eff">' + MODIFIERS[q.mod].icon + ' ' + esc(MODIFIERS[q.mod].name) + '</span>' : '') + '</div></div>' +
       '<div class="qside">' + (labels[i] ? '<span class="tag place">' + esc(labels[i]) + '</span>' : (used ? '<span class="tag spare">запас</span>' : '')) +
       '<div class="qmove"><button class="btn btn-ghost btn-sm" data-act="qUp" data-i="' + i + '"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
       '<button class="btn btn-ghost btn-sm" data-act="qDown" data-i="' + i + '"' + (i === p.questions.length - 1 ? ' disabled' : '') + '>↓</button></div></div></div>';
@@ -1039,6 +1067,9 @@ AdminApp.prototype.editQuestion = function (pack, idx) {
     '<hr class="sep"><label class="field-label">Ответ (видите вы, на ТВ — после ответа)</label>' +
     '<textarea id="q-answer" class="input" rows="2" placeholder="Правильный ответ">' + esc(q.answer) + '</textarea>' +
     '<label class="field-label">Медиа к ответу</label><div id="a-media"></div>' +
+    '<hr class="sep"><label class="field-label">✨ Модификатор (сработает, когда эту ячейку выберут в игре)</label>' +
+    '<select id="q-mod" class="input"><option value="">— нет —</option>' +
+    MOD_ORDER.map((k) => '<option value="' + k + '"' + (q.mod === k ? ' selected' : '') + '>' + MODIFIERS[k].icon + ' ' + esc(MODIFIERS[k].name) + '</option>').join('') + '</select>' +
     '<div class="row gap mt sticky-actions">' +
     (isNew ? '' : '<button class="btn btn-red-ghost" id="q-del">Удалить</button><button class="btn btn-ghost" id="q-dup">Копия</button>') +
     '<button class="btn btn-gold grow" id="q-save">Сохранить</button></div>',
@@ -1051,6 +1082,8 @@ AdminApp.prototype.editQuestion = function (pack, idx) {
     q.answer = $('#q-answer', m.el).value.trim();
     q.media = qm.value();
     q.answerMedia = am.value();
+    const mod = $('#q-mod', m.el).value;
+    if (mod) q.mod = mod; else delete q.mod;
   };
   $('#q-save', m.el).onclick = async () => {
     if (qm.busy || am.busy) return toast('Дождитесь окончания загрузки файла', 'error');
@@ -1302,6 +1335,30 @@ AdminApp.prototype.createGame = async function () {
 // =====================================================================
 //  Модификаторы
 // =====================================================================
+// Добавить или отнять любое число у игрока.
+AdminApp.prototype.scoreDialog = function (id) {
+  const p = this.players.find((x) => x.id === id);
+  if (!p) return;
+  const self = this;
+  const quick = [100, 200, 300, 500, 1000, 2000];
+  const m = openModal('<h3>' + esc(p.name) + ' · ' + fmtScore(p.score) + '</h3>' +
+    '<input id="sd-val" class="input input-big" type="number" inputmode="numeric" min="1" placeholder="Сколько" value="">' +
+    '<div class="row gap wrap mt">' + quick.map((v) => '<button class="btn btn-ghost btn-sm" data-q="' + v + '">' + v + '</button>').join('') + '</div>' +
+    '<div class="row gap mt"><button class="btn btn-red grow" data-sd="-1">− Отнять</button><button class="btn btn-green grow" data-sd="1">+ Добавить</button></div>' +
+    '<button class="btn btn-ghost mt" data-close>Отмена</button>');
+  const inp = $('#sd-val', m.el);
+  setTimeout(() => inp.focus(), 50);
+  $all('[data-q]', m.el).forEach((b) => { b.onclick = () => { inp.value = b.getAttribute('data-q'); }; });
+  $all('[data-sd]', m.el).forEach((b) => {
+    b.onclick = () => {
+      const v = Math.round(Math.abs(Number(inp.value)));
+      if (!v) return toast('Введите число', 'error');
+      m.close();
+      self.addScore(id, Number(b.getAttribute('data-sd')) * v);
+    };
+  });
+};
+
 AdminApp.prototype.cellMod = function (r, t, c) {
   const m = this.board && this.board.mods;
   return (m && m[modKey(r, t, c)]) || null;
@@ -1416,7 +1473,7 @@ AdminApp.prototype.modControlHtml = function (s) {
   } else if (t === 'flip') {
     html += picker('x', 'Чей счёт перевернуть (по умолчанию — выбравший)') + '<button class="btn btn-gold btn-xl mt" data-act="modApply">🔄 Плюс на минус</button>';
   } else if (t === 'secret') {
-    html += picker('x', 'Кто отвечает на вопрос', md.chooser) + '<button class="btn btn-gold btn-xl mt" data-act="modApply">🎁 Отдать вопрос</button>';
+    html += picker('x', 'Кто отвечает на вопрос') + '<button class="btn btn-gold btn-xl mt" data-act="modApply">🎁 Отдать вопрос</button>';
   } else {
     html += picker('x', 'Кому (по умолчанию — выбравший)') + '<button class="btn btn-gold btn-xl mt" data-act="modApply">' + M.icon + ' Включить</button>' +
       '<p class="muted small">Действует на все следующие вопросы, пока вы не выключите (✕ у игрока в списке справа).</p>';
@@ -1496,7 +1553,16 @@ document.addEventListener('change', (e) => {
     t.value = '';
   }
   if (t && t.id === 'score-step' && window.__sovyakAdmin) {
-    window.__sovyakAdmin.scoreStep = Number(t.value) || 100;
+    const adm = window.__sovyakAdmin;
+    if (t.value === 'custom') {
+      promptModal('Шаг кнопок − и +', adm.scoreStep, { type: 'number', inputmode: 'numeric' }).then((v) => {
+        if (Number(v) > 0) { adm.scoreStep = Math.round(Number(v)); localStorage.setItem('sovyak-score-step', adm.scoreStep); }
+        adm.render();
+      });
+      return;
+    }
+    adm.scoreStep = Number(t.value) || 100;
+    localStorage.setItem('sovyak-score-step', adm.scoreStep);
   }
 });
 
